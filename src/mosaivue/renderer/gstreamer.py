@@ -138,6 +138,7 @@ class _SlotRuntime:
     negotiation_failure_started_monotonic: float | None = None
     last_negotiation_failure_monotonic: float | None = None
     last_negotiation_recycle_attempt_monotonic: float = 0.0
+    stream_error_log: dict[tuple[str, ...], tuple[float, int]] = field(default_factory=dict)
 
 
 @dataclass
@@ -1234,11 +1235,12 @@ class GStreamerRenderer(RendererBackend):
             health = self._health.get(slot_id)
             if health and health.state == HealthState.live and health.last_frame_monotonic and time.monotonic() - health.last_frame_monotonic < 8:
                 return False
+            log_context = {"slot_id": slot_id, "camera_id": runtime.spec.camera_id}
             if len(runtime.retired_sources) >= 2:
-                LOGGER.warning("Waiting for retired fixed camera branches to stop", extra={"slot_id": slot_id})
+                LOGGER.warning("Waiting for retired camera branches to stop", extra=log_context)
                 self._schedule_source_refresh(slot_id, runtime, source)
                 return False
-            LOGGER.warning("Opening a fresh fixed camera source", extra={"slot_id": slot_id})
+            LOGGER.warning("Opening a fresh active camera source", extra=log_context)
             self._retire_branch(
                 runtime, source, runtime.source_queue, runtime.selector_camera_pad,
                 runtime.frame_probe_id,
@@ -1251,7 +1253,7 @@ class GStreamerRenderer(RendererBackend):
             try:
                 self._create_source_branch(runtime)
             except Exception:
-                LOGGER.exception("Could not open fresh fixed camera source", extra={"slot_id": slot_id})
+                LOGGER.exception("Could not open fresh active camera source", extra=log_context)
             return False
 
         runtime.source_refresh_source_id = self.GLib.timeout_add_seconds(10, refresh)
@@ -1429,9 +1431,9 @@ class GStreamerRenderer(RendererBackend):
         if not runtime or runtime.recovery_source_id:
             return
 
-        def recover_or_restart() -> bool:
+        def recover_sources() -> bool:
             current = self._slots.get(slot_id)
-            if not current:
+            if current is not runtime:
                 return False
             current.recovery_source_id = None
             health = self._health.get(slot_id)
@@ -1446,30 +1448,21 @@ class GStreamerRenderer(RendererBackend):
                 self._request_failover(slot_id)
                 self._arm_rotation_recovery(slot_id)
                 return False
+            if prepared:
+                self._schedule_prepared_refresh(slot_id, prepared)
             if not current.restarting and not current.source_refresh_source_id and not current.reconnect_source_id:
-                LOGGER.warning("Retrying unavailable rotation camera", extra={"slot_id": slot_id})
                 self._restart_stream(slot_id)
-            if self._started_at is not None and time.monotonic() - self._started_at < 60:
-                self._arm_rotation_recovery(slot_id)
-                return False
             now = time.monotonic()
             if now - getattr(current, "recovery_warning_monotonic", 0.0) >= 60:
-                LOGGER.error("Both rotation sources remained unavailable", extra={"slot_id": slot_id})
+                LOGGER.warning("Both rotation sources remain unavailable; retrying this tile", extra={"slot_id": slot_id})
                 current.recovery_warning_monotonic = now
-            self._restart_renderer_with_cooldown(slot_id, "both rotation sources failed")
-            # Keep healthy fixed tiles running through short camera outages,
-            # but do not leave a rotation tile black indefinitely when both
-            # sessions fail to recover despite repeated per-stream retries.
-            last_frame = health.last_frame_monotonic if health else None
-            if now - (last_frame or self._started_at or now) >= 120:
-                self._restart_renderer_with_cooldown(
-                    slot_id, "both rotation sources stalled for two minutes",
-                    allow_healthy_others=True, cooldown_seconds=1800,
-                )
+            # An upstream outage can affect every feed. Recycling the wall
+            # cannot restore those sessions. The negotiation and blocked
+            # teardown paths handle evidence of a local pipeline failure.
             self._arm_rotation_recovery(slot_id)
             return False
 
-        runtime.recovery_source_id = self.GLib.timeout_add_seconds(15, recover_or_restart)
+        runtime.recovery_source_id = self.GLib.timeout_add_seconds(15, recover_sources)
 
     def _mark_offline(self, slot_id: str, detail: str) -> None:
         runtime = self._slots.get(slot_id)
@@ -1516,22 +1509,12 @@ class GStreamerRenderer(RendererBackend):
             match = re.search(r"reason [a-zA-Z_-]+ \(-?\d+\)", debug or "")
             reason = match.group(0) if match else "unknown"
             if slot_id:
+                prepared = self._is_prepared_message(message.src, slot_id)
+                self._log_stream_error(slot_id, prepared, origin, reason, error, debug)
                 self._observe_rotation_negotiation_failure(slot_id, reason)
-                if self._is_prepared_message(message.src, slot_id):
-                    LOGGER.warning(
-                        "Prepared GStreamer stream error for slot %s from %s (%s): %s",
-                        slot_id, origin, reason, error.message,
-                    )
+                if prepared:
                     self._mark_prepared_unavailable(slot_id)
                     return
-                LOGGER.warning(
-                    "GStreamer stream error for slot %s from %s (%s): %s",
-                    slot_id,
-                    origin,
-                    reason,
-                    error.message,
-                    extra={"slot_id": slot_id},
-                )
                 if self._request_failover(slot_id):
                     return
                 self._mark_offline(slot_id, error.message)
@@ -1554,6 +1537,37 @@ class GStreamerRenderer(RendererBackend):
                     return
                 self._mark_offline(slot_id, "End of stream")
                 self._schedule_reconnect(slot_id)
+
+    def _log_stream_error(
+        self, slot_id: str, prepared: bool, origin: str, reason: str, error: Any, debug: str | None,
+    ) -> None:
+        runtime = self._slots[slot_id]
+        branch = runtime.prepared if prepared else None
+        spec = branch.spec if branch else runtime.spec
+        # GStreamer debug strings may contain the RTSP URL and credentials.
+        # Extract the source function and known RTSP results only.
+        stage_match = re.search(r"\bgstrtspsrc\.c\(\d+\):\s*(gst_rtspsrc_[a-z0-9_]+)\s*\(", debug or "")
+        stage = stage_match.group(1) if stage_match else "unknown"
+        result_match = re.search(
+            r"\((System error|Network error|Generic error|Cannot resolve host|Received end-of-file|"
+            r"Timeout while waiting for server response)\)", debug or "",
+        )
+        result = result_match.group(1) if result_match else "unknown"
+        role = "standby" if prepared else "active"
+        domain = getattr(error, "domain", None)
+        code = getattr(error, "code", None)
+        key = (role, spec.camera_id, origin, reason, stage, str(domain), str(code), result)
+        previous, suppressed = runtime.stream_error_log.get(key, (None, 0))
+        now = time.monotonic()
+        if previous is not None and now - previous < 30:
+            runtime.stream_error_log[key] = (previous, suppressed + 1)
+            return
+        runtime.stream_error_log[key] = (now, 0)
+        LOGGER.warning(
+            "GStreamer %s stream error from %s (%s, domain=%s, code=%s, stage=%s, result=%s, repeats=%d)",
+            role, origin, reason, domain, code, stage, result, suppressed,
+            extra={"slot_id": slot_id, "camera_id": spec.camera_id, "event": "stream_error"},
+        )
 
     def _observe_rotation_negotiation_failure(self, slot_id: str, reason: str) -> None:
         runtime = self._slots.get(slot_id)
@@ -1616,7 +1630,7 @@ class GStreamerRenderer(RendererBackend):
                     health.detail = "Both rotation feeds unavailable; recovery pending"
                 self._arm_rotation_recovery(slot_id)
 
-    def _schedule_prepared_refresh(self, slot_id: str, prepared: _PreparedBranch) -> None:
+    def _schedule_prepared_refresh(self, slot_id: str, prepared: _PreparedBranch, *, delay: int = 6) -> None:
         runtime = self._slots.get(slot_id)
         if not runtime or runtime.prepared_refresh_source_id:
             return
@@ -1662,9 +1676,14 @@ class GStreamerRenderer(RendererBackend):
                 self._prepare_stream(slot_id, prepared.spec)
             except Exception:
                 LOGGER.exception("Could not open fresh prepared rotation source", extra={"slot_id": slot_id})
+            else:
+                if current.prepared is not None:
+                    # A connection can go silent without a terminal bus error.
+                    # Give the new branch time to connect, then check it again.
+                    self._schedule_prepared_refresh(slot_id, current.prepared, delay=20)
             return False
 
-        runtime.prepared_refresh_source_id = self.GLib.timeout_add_seconds(6, refresh)
+        runtime.prepared_refresh_source_id = self.GLib.timeout_add_seconds(delay, refresh)
 
     def _retire_branch(
         self, runtime: _SlotRuntime, source: Any, queue: Any, selector_pad: Any,

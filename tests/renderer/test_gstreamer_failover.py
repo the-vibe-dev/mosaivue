@@ -363,7 +363,7 @@ def test_rtsp_source_selects_video_before_opening_media_tracks() -> None:
     assert GStreamerRenderer._select_video_rtsp_stream(None, 2, None) is False
 
 
-def test_unready_rotation_source_stays_responsive_then_restarts_service(monkeypatch, tmp_path) -> None:
+def test_unready_rotation_source_keeps_retrying_with_entire_wall_down(monkeypatch) -> None:
     renderer = object.__new__(GStreamerRenderer)
     renderer._started_at = time.monotonic() - 70
     selected = []
@@ -387,20 +387,26 @@ def test_unready_rotation_source_stays_responsive_then_restarts_service(monkeypa
     renderer._health = {"rotation": health}
     scheduled = []
     renderer.GLib = SimpleNamespace(timeout_add_seconds=lambda _, callback: scheduled.append(callback) or 1)
-    renderer._restart_stream = lambda _: None
-    exits: list[int] = []
-    monkeypatch.setattr("mosaivue.renderer.gstreamer.os._exit", exits.append)
-    monkeypatch.setenv("MOSAIVUE_DATA_DIR", str(tmp_path))
+    retried = []
+    renderer._restart_stream = retried.append
+    standby_retries = []
+    renderer._schedule_prepared_refresh = lambda slot, _: standby_retries.append(slot)
+    recycles = []
+    monkeypatch.setattr(renderer, "_restart_renderer_with_cooldown", lambda *args, **kwargs: recycles.append(args))
 
     assert renderer._request_failover("rotation") is True
     assert health.state == HealthState.stalled
     assert selected == [("active-pad", placeholder)]
     assert len(scheduled) == 1
-    scheduled[0]()
-    assert exits == [75]
+    for _ in range(3):
+        scheduled.pop(0)()
+    assert retried == ["rotation"] * 3
+    assert standby_retries == ["rotation"] * 3
+    assert len(scheduled) == 1
+    assert recycles == []
 
 
-def test_startup_rotation_failure_retries_its_tile_before_wall_recycle(monkeypatch, tmp_path) -> None:
+def test_startup_rotation_failure_retries_its_tile(monkeypatch, tmp_path) -> None:
     renderer = object.__new__(GStreamerRenderer)
     renderer._started_at = time.monotonic() - 30
     renderer._slots = {
@@ -417,6 +423,7 @@ def test_startup_rotation_failure_retries_its_tile_before_wall_recycle(monkeypat
     retried = []
     renderer.GLib = SimpleNamespace(timeout_add_seconds=lambda _, callback: scheduled.append(callback) or 1)
     renderer._restart_stream = retried.append
+    renderer._schedule_prepared_refresh = lambda *_: None
     exits: list[int] = []
     monkeypatch.setattr("mosaivue.renderer.gstreamer.os._exit", exits.append)
     monkeypatch.setenv("MOSAIVUE_DATA_DIR", str(tmp_path))
@@ -450,6 +457,7 @@ def test_recent_frame_does_not_cancel_stalled_rotation_recovery(monkeypatch, tmp
     )
     retried = []
     renderer._restart_stream = retried.append
+    renderer._schedule_prepared_refresh = lambda *_: None
     monkeypatch.setenv("MOSAIVUE_DATA_DIR", str(tmp_path))
 
     renderer._arm_rotation_recovery("rotation")
@@ -459,7 +467,7 @@ def test_recent_frame_does_not_cancel_stalled_rotation_recovery(monkeypatch, tmp
     assert len(scheduled) == 1
 
 
-def test_rotation_stalled_for_two_minutes_recycles_with_healthy_fixed_tiles(
+def test_rotation_stalled_for_two_minutes_keeps_healthy_fixed_tiles_running(
     monkeypatch, tmp_path
 ) -> None:
     renderer = object.__new__(GStreamerRenderer)
@@ -482,6 +490,7 @@ def test_rotation_stalled_for_two_minutes_recycles_with_healthy_fixed_tiles(
         timeout_add_seconds=lambda _, callback: scheduled.append(callback) or 1
     )
     renderer._restart_stream = lambda _: None
+    renderer._schedule_prepared_refresh = lambda *_: None
     exits: list[int] = []
     monkeypatch.setattr("mosaivue.renderer.gstreamer.os._exit", exits.append)
     monkeypatch.setenv("MOSAIVUE_DATA_DIR", str(tmp_path))
@@ -489,8 +498,8 @@ def test_rotation_stalled_for_two_minutes_recycles_with_healthy_fixed_tiles(
     renderer._arm_rotation_recovery("rotation")
     scheduled[0]()
 
-    assert exits == [75]
-    assert (tmp_path / "rotation-recovery.stamp").exists()
+    assert exits == []
+    assert not (tmp_path / "rotation-recovery.stamp").exists()
 
 
 def test_failed_prepared_source_resets_on_gstreamer_worker() -> None:
@@ -764,14 +773,17 @@ def test_inactive_placeholder_error_is_not_treated_as_camera_failure() -> None:
     renderer._on_bus_message(None, message)
 
 
-def test_prepared_queue_error_does_not_fail_active_rotation() -> None:
+def test_prepared_error_logs_safe_diagnostics_and_does_not_fail_active_rotation(caplog, monkeypatch) -> None:
     renderer = object.__new__(GStreamerRenderer)
-    prepared_queue = SimpleNamespace(get_name=lambda: "prepared-queue-rotation", get_parent=lambda: None)
+    rtsp = SimpleNamespace(
+        get_factory=lambda: SimpleNamespace(get_name=lambda: "rtspsrc"), get_parent=lambda: None,
+    )
     renderer._slots = {
         "rotation": SimpleNamespace(
-            prepared=SimpleNamespace(source=object(), queue=prepared_queue),
+            prepared=SimpleNamespace(source=rtsp, queue=object(), spec=SimpleNamespace(camera_id="standby-camera")),
             retired_sources=[], retired_queues=[], placeholder_source=object(),
             spec=SimpleNamespace(is_rotation=True),
+            stream_error_log={},
             negotiation_failure_started_monotonic=None,
             last_negotiation_failure_monotonic=None,
             last_negotiation_recycle_attempt_monotonic=0.0,
@@ -784,13 +796,26 @@ def test_prepared_queue_error_does_not_fail_active_rotation() -> None:
     renderer._mark_offline = lambda slot, _: events.append(("offline", slot))
     events: list[tuple[str, str]] = []
     message = SimpleNamespace(
-        type=renderer.Gst.MessageType.ERROR, src=prepared_queue,
-        parse_error=lambda: (SimpleNamespace(message="stream error"), "reason not-negotiated (-4)"),
+        type=renderer.Gst.MessageType.ERROR, src=rtsp,
+        parse_error=lambda: (
+            SimpleNamespace(message="Could not write to resource", code=10),
+            "gstrtspsrc.c(123): gst_rtspsrc_close (): rtsp://camera/private-token\n"
+            "Could not send message. (Network error)",
+        ),
     )
 
+    now = [100.0]
+    monkeypatch.setattr("mosaivue.renderer.gstreamer.time.monotonic", lambda: now[0])
+    renderer._on_bus_message(None, message)
+    renderer._on_bus_message(None, message)
+    now[0] += 31.0
     renderer._on_bus_message(None, message)
 
-    assert events == [("prepared", "rotation")]
+    assert events == [("prepared", "rotation")] * 3
+    assert len(caplog.records) == 2
+    assert all(record.camera_id == "standby-camera" for record in caplog.records)
+    assert "code=10, stage=gst_rtspsrc_close, result=Network error, repeats=1" in caplog.text
+    assert "private-token" not in caplog.text
 
 
 def test_retired_queue_errors_are_ignored() -> None:
@@ -855,6 +880,7 @@ def test_fixed_camera_opens_fresh_branch_if_reset_stays_stuck() -> None:
     renderer = object.__new__(GStreamerRenderer)
     old_source = object()
     runtime = SimpleNamespace(
+        spec=SimpleNamespace(camera_id="fixed-camera"),
         source=old_source,
         source_queue=object(),
         selector_camera_pad=object(),

@@ -146,8 +146,7 @@ per slot; recovery retries once they have been released.
 If both pending retirements remain blocked, the renderer keeps other live tiles
 visible. After two minutes of blocked teardown, a still-stalled rotation tile
 can trigger a whole-renderer restart even if sporadic frames arrive. A longer
-cooldown limits repeated wall interruptions. A wall with no recently decoded tiles
-can also restart after its shorter cooldown.
+cooldown limits repeated wall interruptions.
 If repeated RTSP `not-negotiated` errors keep a rotation tile unhealthy for two
 minutes, the same longer-cooldown restart applies even when sporadic frames
 keep resetting its no-frame timer. A quiet minute resets the error streak.
@@ -158,20 +157,23 @@ the dimensions to the lower-resolution camera's native aspect ratio when all
 group members share that ratio; a different target aspect can alter the
 appearance of `cover` and `contain`. The installer selects 640×360 on Rockchip
 systems with an MPP decoder, KMS sink, and normalization plugins. Existing
-installer targets are retained on upgrade. Use `--rotation-normalize off` to
-disable it or `--rotation-normalize WIDTHxHEIGHT` to choose a target matching
-the camera group's aspect ratio. Renderer status reports the target and the
-actual active, prepared, and selector caps. On a negotiation error, the
-renderer logs those caps at most once per minute without camera URLs.
+installer targets are retained on upgrade. On other GStreamer systems,
+including Ubuntu, enable it with `--rotation-normalize WIDTHxHEIGHT` and match
+the target to the camera group's aspect ratio. Use `--rotation-normalize off`
+to disable it. Renderer status reports the target and actual branch caps.
+On a negotiation error, the renderer logs those caps at most once per minute.
+Stream error logs include the camera ID, active or standby role, GStreamer
+error code, and any recognized RTSP function and result. Identical errors are
+summarized at most once every 30 seconds without including camera URLs.
 The black placeholder has its own source branch. Its negotiation messages are
 ignored by camera recovery, since a placeholder error does not establish that
 the RTSP camera failed.
 If both rotation sources stop producing frames, the slot reports STALLED. The
 renderer selects the live placeholder so its input selector continues advancing
 while the prepared source reconnects. It gives the prepared source fifteen
-seconds to recover. If other tiles are still live, they keep running while the
-rotation slot is stalled. If the whole wall stops decoding, systemd may restart
-the renderer after the cooldown check. The compositor ignores pads that have
+seconds to recover. Per-tile recovery continues during a camera outage.
+Persistent negotiation failures or blocked local teardown use the separate
+renderer restart safeguards described above. The compositor ignores pads that have
 not yet produced a buffer and reserves latency for RTSP inputs added later.
 On ROCK Pi, `scripts/rockpi-smoke.py --streams 2 --seconds 15 --sink fakesink --recovery`
 exercises both recovery paths with local test streams while the normal HDMI
