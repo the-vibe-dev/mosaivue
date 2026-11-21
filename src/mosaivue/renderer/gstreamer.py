@@ -33,7 +33,12 @@ from .base import (
 )
 
 LOGGER = logging.getLogger(__name__)
-DEVICE_TREE_COMPATIBLE = Path("/proc/device-tree/compatible")
+# Prefer opaque RGB, avoiding an extra YUV-to-RGB conversion in the display
+# driver. Prefer 32-bit formats before narrower formats to preserve color.
+DISPLAY_RGB_FORMATS = (
+    "BGRx", "RGBx", "xRGB", "xBGR", "BGRA", "RGBA", "ARGB", "ABGR",
+    "RGB", "BGR", "RGB16", "BGR16",
+)
 T = TypeVar("T")
 
 
@@ -100,18 +105,6 @@ def _output_frame_rate(value: str | None) -> int:
     if not 1 <= rate <= 60:
         raise ValueError("MOSAIVUE_OUTPUT_FPS must be an integer from 1 to 60")
     return rate
-
-
-def _wall_output_format(sink_name: str) -> str | None:
-    if sink_name != "kmssink":
-        return None
-    try:
-        compatible = DEVICE_TREE_COMPATIBLE.read_bytes().split(b"\0")
-    except OSError:
-        return None
-    # The ROCK Pi 4 vendor display driver can scan out NV21 into an RGB
-    # HDMI mode without applying YUV-to-RGB conversion. Convert before KMS.
-    return "BGRx" if b"radxa,rockpi4" in compatible else None
 
 
 @dataclass
@@ -188,7 +181,6 @@ class GStreamerRenderer(RendererBackend):
         self._output_width = 1920
         self._output_height = 1080
         self._output_fps = _output_frame_rate(os.environ.get("MOSAIVUE_OUTPUT_FPS"))
-        self._output_format: str | None = None
         self._sink_name = "auto"
         self._started_at: float | None = None
         self._bus_watch_id: int | None = None
@@ -361,6 +353,12 @@ class GStreamerRenderer(RendererBackend):
     def _start_playback(self) -> None:
         if self._playing or self._pipeline is None:
             return
+        # Sinks such as kmssink open the display in READY. In NULL their caps
+        # describe the plugin, which can claim formats the actual plane lacks.
+        if self._pipeline.set_state(self.Gst.State.READY) == self.Gst.StateChangeReturn.FAILURE:
+            self._pipeline.set_state(self.Gst.State.NULL)
+            raise RuntimeError("GStreamer output pipeline refused READY state")
+        self._configure_wall_output_caps()
         result = self._pipeline.set_state(self.Gst.State.PLAYING)
         if result == self.Gst.StateChangeReturn.FAILURE:
             raise RuntimeError("GStreamer output pipeline refused PLAYING state")
@@ -402,13 +400,33 @@ class GStreamerRenderer(RendererBackend):
         self._output_width = width
         self._output_height = height
         if self._output_caps is not None:
-            self._output_caps.set_property("caps", self._wall_output_caps())
+            if self._playing:
+                self._configure_wall_output_caps()
+            else:
+                self._output_caps.set_property("caps", self._wall_output_caps())
 
-    def _wall_output_caps(self) -> Any:
-        pixel_format = f",format={self._output_format}" if self._output_format else ""
+    def _wall_output_caps(self, pixel_format: str | None = None) -> Any:
+        format_field = f",format={pixel_format}" if pixel_format else ""
         return self.Gst.Caps.from_string(
-            f"video/x-raw{pixel_format},width={self._output_width},height={self._output_height},"
+            f"video/x-raw{format_field},width={self._output_width},height={self._output_height},"
             f"framerate={self._output_fps}/1,pixel-aspect-ratio=1/1"
+        )
+
+    def _configure_wall_output_caps(self) -> None:
+        pad = self._sink.get_static_pad("sink")
+        supported = pad.query_caps(None) if pad is not None else None
+        caps = self._wall_output_caps()
+        selected = "auto"
+        if supported is not None and not supported.is_any():
+            for pixel_format in DISPLAY_RGB_FORMATS:
+                candidate = self._wall_output_caps(pixel_format)
+                if supported.can_intersect(candidate):
+                    caps, selected = candidate, pixel_format
+                    break
+        self._output_caps.set_property("caps", caps)
+        LOGGER.info(
+            "GStreamer wall output format: %s (%dx%d at %d fps)",
+            selected, self._output_width, self._output_height, self._output_fps,
         )
 
     def _make_sink(self, requested: str) -> Any:
@@ -439,8 +457,7 @@ class GStreamerRenderer(RendererBackend):
                     sink.set_property("fullscreen", True)
                 if sink.find_property("force-modesetting") and name == "kmssink":
                     sink.set_property("force-modesetting", False)
-                self._output_format = _wall_output_format(name)
-                LOGGER.info("Selected GStreamer sink %s (wall pixel format: %s)", name, self._output_format or "auto")
+                LOGGER.info("Selected GStreamer sink %s", name)
                 return sink
         raise GStreamerUnavailable(f"No usable GStreamer sink found from {candidates}")
 

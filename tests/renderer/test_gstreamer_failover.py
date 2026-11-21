@@ -26,7 +26,7 @@ def test_rotation_caps_normalization_is_explicit_and_keeps_even_dimensions() -> 
             _rotation_normalize_size(invalid)
 
 
-def test_rock_pi_kms_sink_selects_rgb_and_scans_the_full_mode(monkeypatch, tmp_path) -> None:
+def test_kms_sink_scans_the_composited_wall_across_the_full_mode() -> None:
     renderer = object.__new__(GStreamerRenderer)
     properties = {}
     sink = SimpleNamespace(
@@ -34,22 +34,12 @@ def test_rock_pi_kms_sink_selects_rgb_and_scans_the_full_mode(monkeypatch, tmp_p
         set_property=lambda name, value: properties.__setitem__(name, value),
     )
     renderer.Gst = SimpleNamespace(ElementFactory=SimpleNamespace(make=lambda *_: sink))
-    compatible = tmp_path / "compatible"
-    compatible.write_bytes(b"radxa,rockpi4b-plus\0radxa,rockpi4\0rockchip,rk3399\0")
-    monkeypatch.setattr("mosaivue.renderer.gstreamer.DEVICE_TREE_COMPATIBLE", compatible)
-
     assert renderer._make_sink("kmssink") is sink
-    assert renderer._output_format == "BGRx"
     assert properties == {
         "sync": False,
         "fullscreen": True,
         "force-modesetting": False,
     }
-    renderer._make_sink("ximagesink")
-    assert renderer._output_format is None
-    compatible.write_bytes(b"pine64,rockpro64\0rockchip,rk3399\0")
-    renderer._make_sink("kmssink")
-    assert renderer._output_format is None
 
 
 def test_rotation_normalization_uses_common_caps_dimensions_for_geometry() -> None:
@@ -78,9 +68,11 @@ def test_initial_gstreamer_sources_open_one_at_a_time() -> None:
         for name in ("fixed-a", "fixed-b", "rotation", "fixed-c")
     }
     renderer._slots = runtimes
-    renderer._pipeline = SimpleNamespace(set_state=lambda _: "SUCCESS")
+    startup = []
+    renderer._pipeline = SimpleNamespace(set_state=lambda state: startup.append(state) or "SUCCESS")
+    renderer._configure_wall_output_caps = lambda: startup.append("QUERY_DISPLAY")
     renderer.Gst = SimpleNamespace(
-        State=SimpleNamespace(PLAYING="PLAYING"),
+        State=SimpleNamespace(READY="READY", PLAYING="PLAYING"),
         StateChangeReturn=SimpleNamespace(FAILURE="FAILURE"),
     )
     renderer.GLib = SimpleNamespace(
@@ -94,6 +86,7 @@ def test_initial_gstreamer_sources_open_one_at_a_time() -> None:
     )
 
     renderer._start_playback()
+    assert startup == ["READY", "QUERY_DISPLAY", "PLAYING"]
 
     assert opened == ["rotation"]
     assert [delay for delay, *_ in scheduled] == [2, 4, 6]
