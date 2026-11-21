@@ -58,14 +58,16 @@ def test_output_fps_rejects_invalid_overrides(value):
         _output_frame_rate(value)
 
 
-def test_resizing_gstreamer_output_retains_selected_compositor_fps():
+@pytest.mark.parametrize("pixel_format,caps_format", [(None, ""), ("BGRx", ",format=BGRx")])
+def test_resizing_gstreamer_output_retains_selected_compositor_caps(pixel_format, caps_format):
     renderer = object.__new__(GStreamerRenderer)
     renderer._output_fps = 30
+    renderer._output_format = pixel_format
     caps = {}
     renderer._output_caps = SimpleNamespace(set_property=lambda key, value: caps.update({key: value}))
     renderer.Gst = SimpleNamespace(Caps=SimpleNamespace(from_string=lambda value: value))
     renderer._set_output_size(1280, 720)
-    assert caps["caps"] == "video/x-raw,width=1280,height=720,framerate=30/1,pixel-aspect-ratio=1/1"
+    assert caps["caps"] == f"video/x-raw{caps_format},width=1280,height=720,framerate=30/1,pixel-aspect-ratio=1/1"
 
 
 def player_spec():

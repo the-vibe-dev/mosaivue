@@ -33,6 +33,7 @@ from .base import (
 )
 
 LOGGER = logging.getLogger(__name__)
+DEVICE_TREE_COMPATIBLE = Path("/proc/device-tree/compatible")
 T = TypeVar("T")
 
 
@@ -99,6 +100,18 @@ def _output_frame_rate(value: str | None) -> int:
     if not 1 <= rate <= 60:
         raise ValueError("MOSAIVUE_OUTPUT_FPS must be an integer from 1 to 60")
     return rate
+
+
+def _wall_output_format(sink_name: str) -> str | None:
+    if sink_name != "kmssink":
+        return None
+    try:
+        compatible = DEVICE_TREE_COMPATIBLE.read_bytes().split(b"\0")
+    except OSError:
+        return None
+    # The ROCK Pi 4 vendor display driver can scan out NV21 into an RGB
+    # HDMI mode without applying YUV-to-RGB conversion. Convert before KMS.
+    return "BGRx" if b"radxa,rockpi4" in compatible else None
 
 
 @dataclass
@@ -175,6 +188,7 @@ class GStreamerRenderer(RendererBackend):
         self._output_width = 1920
         self._output_height = 1080
         self._output_fps = _output_frame_rate(os.environ.get("MOSAIVUE_OUTPUT_FPS"))
+        self._output_format: str | None = None
         self._sink_name = "auto"
         self._started_at: float | None = None
         self._bus_watch_id: int | None = None
@@ -322,12 +336,7 @@ class GStreamerRenderer(RendererBackend):
             compositor.set_property("min-upstream-latency", 800_000_000)
         if compositor.find_property("latency"):
             compositor.set_property("latency", 100_000_000)
-        output_caps.set_property(
-            "caps",
-            Gst.Caps.from_string(
-                f"video/x-raw,width={self._output_width},height={self._output_height},framerate={self._output_fps}/1,pixel-aspect-ratio=1/1"
-            ),
-        )
+        output_caps.set_property("caps", self._wall_output_caps())
         for element in (compositor, convert, output_scale, output_caps, sink):
             pipeline.add(element)
         if not compositor.link(convert) or not convert.link(output_scale) or not output_scale.link(output_caps) or not output_caps.link(sink):
@@ -393,12 +402,14 @@ class GStreamerRenderer(RendererBackend):
         self._output_width = width
         self._output_height = height
         if self._output_caps is not None:
-            self._output_caps.set_property(
-                "caps",
-                self.Gst.Caps.from_string(
-                    f"video/x-raw,width={width},height={height},framerate={self._output_fps}/1,pixel-aspect-ratio=1/1"
-                ),
-            )
+            self._output_caps.set_property("caps", self._wall_output_caps())
+
+    def _wall_output_caps(self) -> Any:
+        pixel_format = f",format={self._output_format}" if self._output_format else ""
+        return self.Gst.Caps.from_string(
+            f"video/x-raw{pixel_format},width={self._output_width},height={self._output_height},"
+            f"framerate={self._output_fps}/1,pixel-aspect-ratio=1/1"
+        )
 
     def _make_sink(self, requested: str) -> Any:
         candidates: list[str]
@@ -428,7 +439,8 @@ class GStreamerRenderer(RendererBackend):
                     sink.set_property("fullscreen", True)
                 if sink.find_property("force-modesetting") and name == "kmssink":
                     sink.set_property("force-modesetting", False)
-                LOGGER.info("Selected GStreamer sink %s", name)
+                self._output_format = _wall_output_format(name)
+                LOGGER.info("Selected GStreamer sink %s (wall pixel format: %s)", name, self._output_format or "auto")
                 return sink
         raise GStreamerUnavailable(f"No usable GStreamer sink found from {candidates}")
 
@@ -1176,6 +1188,7 @@ class GStreamerRenderer(RendererBackend):
             },
             "state": "RUNNING" if self._playing else "READY" if self._pipeline is not None else "STOPPED",
             "sink": self._sink.get_factory().get_name() if self._sink else None,
+            "output_caps": self._current_pad_caps(self._output_caps),
             "output": {"width": self._output_width, "height": self._output_height, "fps": self._output_fps},
             "uptime_seconds": time.monotonic() - self._started_at if self._started_at else 0,
             "streams": {key: value.to_dict() for key, value in self._health.items()},

@@ -76,6 +76,9 @@ so review per-slot status and CPU load after a fallback.
 `auto` evaluates the Pi model and installed players before GStreamer plugins.
 GStreamer sink candidates include KMS/DRM, GL, Wayland, X11, and framebuffer.
 `mosaivue doctor` records available elements rather than assuming they exist.
+On ROCK Pi 4 systems using `kmssink`, Mosaivue sends the composed wall as RGB
+to avoid a driver color conversion issue with the NV21 overlay. Renderer status
+reports the negotiated `output_caps` for display diagnostics.
 For `kmssink`, Mosaivue requests its fullscreen output plane so the completed
 compositor canvas fills the active connector mode. This was measured on the
 ROCK Pi 4B+: the default centered a 1920×1080 wall inside a 1920×810 plane,
