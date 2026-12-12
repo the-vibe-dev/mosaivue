@@ -539,14 +539,17 @@ def test_failed_prepared_source_resets_on_gstreamer_worker() -> None:
             prepared_refresh_source_id=None,
         )
     }
-    renderer.Gst = SimpleNamespace(State=SimpleNamespace(NULL="NULL"))
+    renderer._playing = True
+    renderer.Gst = SimpleNamespace(
+        State=SimpleNamespace(NULL="NULL", PLAYING="PLAYING"), StateChangeReturn=SimpleNamespace(FAILURE="failure"),
+    )
     renderer.GLib = SimpleNamespace(
         timeout_add_seconds=lambda delay, callback: callback() if delay == 1 else 1
     )
 
     renderer._mark_prepared_unavailable("rotation")
 
-    assert calls == ["async", "queue:NULL", "state:NULL", "queue:resume", "resume"]
+    assert calls == ["async", "queue:NULL", "state:NULL", "queue:PLAYING", "state:PLAYING"]
     assert prepared.restarting is False
     assert prepared.ready is False
 
@@ -867,13 +870,16 @@ def test_fixed_camera_restarts_source_without_blocking_video_loop() -> None:
     renderer._slots = {"fixed": runtime}
     health = SimpleNamespace(restart_count=0, last_restart_reason=None, state=HealthState.live)
     renderer._health = {"fixed": health}
-    renderer.Gst = SimpleNamespace(State=SimpleNamespace(NULL="NULL"))
+    renderer._playing = True
+    renderer.Gst = SimpleNamespace(
+        State=SimpleNamespace(NULL="NULL", PLAYING="PLAYING"), StateChangeReturn=SimpleNamespace(FAILURE="failure"),
+    )
     renderer.GLib = SimpleNamespace(timeout_add_seconds=lambda _, callback: callback())
     renderer._schedule_source_refresh = lambda *_: None
 
     renderer._restart_stream("fixed")
 
-    assert calls == ["async", "queue:NULL", "state:NULL", "queue:resume", "resume"]
+    assert calls == ["async", "queue:NULL", "state:NULL", "queue:PLAYING", "state:PLAYING"]
     assert health.restart_count == 1
     assert runtime.restarting is False
 
@@ -950,3 +956,23 @@ def test_retired_rtsp_branch_releases_decoder_and_selector_pad_asynchronously() 
     assert calls[-4:] == ["unlink", "release-pad", "remove", "remove"]
     assert runtime.retired_sources == []
     assert runtime.retired_queues == []
+
+
+@pytest.mark.parametrize("playing", [False, True])
+def test_live_branch_avoids_inheriting_temporary_parent_pause(playing: bool) -> None:
+    renderer = object.__new__(GStreamerRenderer)
+    renderer._playing = playing
+    renderer.Gst = SimpleNamespace(
+        State=SimpleNamespace(PLAYING="playing"), StateChangeReturn=SimpleNamespace(FAILURE="failure"),
+    )
+    states = []
+
+    def element(name):
+        return SimpleNamespace(
+            sync_state_with_parent=lambda: states.append((name, "paused")),
+            set_state=lambda state: states.append((name, state)),
+        )
+
+    renderer._start_live_branch(element("queue"), element("source"))
+    expected = "playing" if playing else "paused"
+    assert states == [("queue", expected), ("source", expected)]

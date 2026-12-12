@@ -588,6 +588,17 @@ class GStreamerRenderer(RendererBackend):
         if self._playing:
             self._create_source_branch(runtime)
 
+    def _start_live_branch(self, queue: Any, source: Any) -> None:
+        # An earlier decodebin can temporarily put the parent in PAUSED
+        # while it waits for preroll. A live rtspsrc that inherits PAUSED
+        # waits for PLAY before sending data, blocking that same preroll.
+        for element in (queue, source):
+            if self._playing:
+                if element.set_state(self.Gst.State.PLAYING) == self.Gst.StateChangeReturn.FAILURE:
+                    raise RuntimeError("Could not start live camera branch")
+            else:
+                element.sync_state_with_parent()
+
     def _create_source_branch(self, runtime: _SlotRuntime) -> None:
         Gst = self.Gst
         assert self._pipeline is not None
@@ -617,8 +628,7 @@ class GStreamerRenderer(RendererBackend):
         runtime.frame_probe_id = probe_pad.add_probe(
             Gst.PadProbeType.BUFFER, self._on_frame, runtime.spec.slot_id, source_queue
         )
-        source_queue.sync_state_with_parent()
-        source.sync_state_with_parent()
+        self._start_live_branch(source_queue, source)
         health = self._health[runtime.spec.slot_id]
         health.state = HealthState.connecting
         health.detail = "Connecting to camera"
@@ -672,8 +682,7 @@ class GStreamerRenderer(RendererBackend):
         source_pad = source.get_static_pad("src")
         if source_pad:
             self._on_source_pad_added(source, source_pad, slot_id, queue)
-        queue.sync_state_with_parent()
-        source.sync_state_with_parent()
+        self._start_live_branch(queue, source)
 
     def _on_prepared_frame(self, _: Any, __: Any, slot_id: str, queue: Any) -> Any:
         runtime = self._slots.get(slot_id)
@@ -1299,8 +1308,7 @@ class GStreamerRenderer(RendererBackend):
                 current = self._slots.get(slot_id)
                 if current is runtime and current.source is source:
                     runtime.restarting = False
-                    queue.sync_state_with_parent()
-                    source.sync_state_with_parent()
+                    self._start_live_branch(queue, source)
                 return False
 
             self.GLib.timeout_add_seconds(1, resume)
@@ -1873,8 +1881,7 @@ class GStreamerRenderer(RendererBackend):
                 runtime = self._slots.get(slot_id)
                 if runtime and runtime.prepared is prepared:
                     prepared.restarting = False
-                    prepared.queue.sync_state_with_parent()
-                    prepared.source.sync_state_with_parent()
+                    self._start_live_branch(prepared.queue, prepared.source)
                 return False
 
             self.GLib.timeout_add_seconds(1, resume)
