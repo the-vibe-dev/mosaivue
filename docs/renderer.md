@@ -9,8 +9,7 @@ backend instead. It runs one OMXPlayer process per slot and is selected by
 `"renderer_backend": "omxplayer"` in `/etc/mosaivue/config.json`. `auto` prefers
 OMXPlayer on Pi 1, 2, 3, and Zero when it is installed; other systems use
 GStreamer. Changes to a slot's position or camera restart only that player.
-OMXPlayer does not provide Mosaivue's manual crop, label overlay, or snapshot
-features. Opacity is supported by restarting the affected player. `contain` maps to letterbox, `cover` to fill/crop, and `stretch` to
+OMXPlayer supports manual crop with known source dimensions, optional labels and a separate camera capture for snapshots. Opacity is supported by restarting the affected player. `contain` maps to letterbox, `cover` to fill/crop, and `stretch` to
 distorted fill. `native` uses letterbox because OMXPlayer has no original-pixel
 mode in a fixed tile. It uses the HDMI mode already configured on the Pi.
 For a rotation switch, the next OMXPlayer can start offscreen and below the
@@ -25,7 +24,7 @@ priority. A choice made in the web interface restarts only the renderer service.
 
 ## Capability contract and runtime supervision
 
-Backend listings and renderer status expose `feature_support` and readable `limitations`. These describe implemented controls separately from player availability and hardware qualification. Current physical backends do not implement audio output, native pixel sizing, physical portrait rotation, multiple outputs, per-tile backgrounds/borders, connector selection, monitor refresh changes or per-profile blanking control. GStreamer supports labels/manual crop/opacity/z-order; OMXPlayer supports opacity/z-order. Saved unsupported metadata remains compatible, and the browser gates the corresponding controls.
+Backend listings distinguish detected availability from individual features. GStreamer supports labels, manual crop, opacity and layer order. OMXPlayer supports opacity, layer order, crop with known source dimensions and optional labels. Hardware qualification is tracked separately. Display profile assignments currently control render dimensions. Physical output settings below are managed at boot.
 
 Manual Previous/Next explicitly prepares the requested camera when preconnection is enabled, then waits up to eight seconds after preparation for readiness. A timeout retains the current source and cursor. Preparation itself can take additional time. Whole-layout acceptance still does not certify decoded frames or physical HDMI output.
 
@@ -204,3 +203,53 @@ A custom FFmpeg/DRM/DMA-BUF renderer is not included because this environment ca
 Verified fixed-source software choices are merged under a short, stable advisory lock and written through unique atomic temporary files. Reprobes run outside the lock and retain the exact verified decoder only if it still passes. Failed persistence retries after a delay on a later real frame; stale callbacks from replaced sources are ignored. A first-frame fallback requires an observed codec and a software decoder that passed the local probe. The installer retains the previous policy if the probe command fails.
 
 The supplied KMS fullscreen/aspect-preservation behavior is unchanged. These are software-tested changes awaiting candidate appliance acceptance. Earlier b4 physical observations do not automatically qualify b5. Use `scripts/overnight-sample.py` with `scripts/analyze-soak.py` to inspect a labeled run; detailed b4 observations are retained locally outside Git.
+
+## Layout acceptance in 0.2.0b1
+
+The controller records an operation ID, expected and confirmed counts, state and timeout. After submitting an interactive change, it waits up to 35 seconds for playback on every enabled, resolved tile. GStreamer requires a recent decoded frame. OMXPlayer can report playback without exposing a frame counter. When the player exposes a changing position, 30 seconds without further movement triggers recovery. Some firmware reports no usable position.
+
+A timeout or a changed configuration during acceptance causes an attempt to restore the previous in-memory streams and output dimensions. The operation status distinguishes a rejected change from failed restoration. Check **Activity** and the renderer status API for the most recent result. The wall also reports pending changes when camera or group settings differ from the last application. A cold start uses the last applied revision and keeps retrying unavailable cameras.
+
+## Optional display features
+
+- Set `MOSAIVUE_OFFLINE_REFLOW=1` in a renderer service override to enable GStreamer reflow. When a slot has been unavailable for over 20 seconds the remaining live sources use a temporary grid. Recovered tiles return to the saved geometry. The default retains placeholders.
+- For OMXPlayer, enter the true profile width and height before using **Crop edges**. The four settings are percentages of the original frame. Snapshot capture uses a separate camera connection and does not capture the physical display.
+- Legacy HDMI labels require the optional raspidmx `pngview` binary in the service path and `MOSAIVUE_OMX_LABELS=1`. The installer supplies Pillow and a font. One transparent label image covers the wall. Test the overlay on the actual firmware before enabling it permanently.
+- For synchronized rotations, give groups the same sync name and interval. They share scheduled switch times. Decoder readiness can still affect the visible cut.
+
+## X11 connector settings
+
+On a dedicated X11 appliance, give the renderer's service account access to its X screen. Set the renderer service's `DISPLAY` and, where needed, `XAUTHORITY`. Use the connector names from `xrandr --query` for that screen. Put a file like the following at `/etc/mosaivue/outputs.json`.
+
+```json
+{
+  "primary": "HDMI-1",
+  "mirrors": ["HDMI-2"],
+  "mode": "1920x1080",
+  "refresh": 60,
+  "rotation": 0,
+  "prevent_blanking": true
+}
+```
+
+Choose a mode shared by the selected outputs. Rotation accepts 0, 90, 180 or 270 degrees. For a single output, leave mirrors empty. At startup the renderer tests the requested arrangement with xrandr, applies it, sets the canvas dimensions and asks X11 to disable blanking when requested. Disconnected mirrors are skipped. An invalid configuration falls back to detected output. This feature applies to X11 with automatic sink selection or ximagesink. KMS and OMXPlayer continue to use the display configuration supplied by the OS.
+
+### Different layouts on separate screens
+
+Use a separate X screen or server for each independent HDMI output. A second instance reads the same camera registry and the latest saved revision of its assigned layout. It uses a separate renderer socket. Schedules and the playlist cursor remain on the main wall.
+
+For an additional screen named `side`, create `/etc/mosaivue/output-side.env` and set the layout ID from the layouts API.
+
+```text
+DISPLAY=:0.1
+MOSAIVUE_OUTPUT_LAYOUT=REPLACE_WITH_LAYOUT_ID
+```
+
+Optionally create `/etc/mosaivue/output-side.json` using the same connector format. The screen must already exist. An extended desktop with two connectors on one X screen needs separate X screen configuration before it can display independent walls this way.
+
+```bash
+sudo systemctl enable --now mosaivue-output@side.service
+sudo -u mosaivue env MOSAIVUE_RENDERER_SOCKET=/run/mosaivue-output-side/renderer.sock mosaivue status --json
+```
+
+Restart the side instance after saving changes to its layout. Stop additional instances for offline backup and check their status after upgrades. Each instance decodes its own streams. Plan CPU, memory and camera connection limits accordingly.

@@ -12,8 +12,8 @@ test('formatters produce compact appliance labels', () => {
   assert.equal(formatDuration(90061), '1d 1h 1m');
 });
 
-test('featured templates cover the canvas for every size from 2 to 10', () => {
-  for (let count = 2; count <= 10; count++) {
+test('featured templates cover the canvas for every size from 2 to 16', () => {
+  for (let count = 2; count <= 16; count++) {
     const rectangles = templateGeometry(count);
     assert.equal(rectangles.length, count);
     assert.deepEqual(rectangles[0], [0, 0, 0.5, 1]);

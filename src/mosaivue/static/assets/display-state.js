@@ -1,3 +1,13 @@
+export const raspberryPiRendererHelp = 'Choose Automatic to detect a supported player. OMXPlayer is recommended on Pi 3 and Pi 4 with 32-bit Bullseye and working legacy graphics. OMXPlayer on Pi 4 requires firmware KMS (FKMS). Use GStreamer with full KMS.';
+export function rendererPerformanceFields(settings) {
+    const modes = { auto: 'Automatic', hardware: 'Prefer hardware', software: 'Software' };
+    const options = Object.entries(modes).map(([mode, label]) => `<option value="${mode}" ${mode === (settings.decoder_mode ?? 'auto') ? 'selected' : ''}>${label}</option>`).join('');
+    const fps = Number(settings.output_fps ?? 5);
+    return `
+    <label><span>GStreamer decoding</span><select class="select" name="decoder_mode">${options}</select></label>
+    <label><span>GStreamer wall FPS</span><input class="input" name="output_fps" type="number" min="1" max="60" value="${fps}" required /></label>
+    <p class="form-help">Prefer hardware retries hardware decoding for fixed tiles and falls back to software if playback fails. Rotation keeps its tested decoder policy.</p>`;
+}
 /** Database active is a startup preference, not proof that the saved revision is running. */
 export function layoutDisplayState(layout, renderer, expectedOutput) {
     if (!renderer || renderer.state === 'UNAVAILABLE' || renderer.active_layout_id === undefined) {
@@ -20,6 +30,9 @@ export function layoutDisplayState(layout, renderer, expectedOutput) {
     }
     if (expectedOutput && renderer.output && (expectedOutput.width !== renderer.output.width || expectedOutput.height !== renderer.output.height)) {
         return { kind: 'pending', label: 'Saved display size pending', detail: `Saved render size ${expectedOutput.width} × ${expectedOutput.height}; renderer size ${renderer.output.width} × ${renderer.output.height}. Reapply to load the saved dimensions.${renderer.focused ? ' Applying ends focus.' : ''}`, action: 'Apply saved changes', tone: 'warn' };
+    }
+    if (renderer.pending_changes) {
+        return { kind: 'pending', label: 'Saved configuration pending', detail: 'Camera, profile or group settings changed since this wall was applied.', action: 'Apply saved changes', tone: 'warn' };
     }
     if (renderer.focused) {
         return { kind: 'focused', label: 'Camera focus active', detail: `Revision ${renderer.active_revision} is the saved wall behind camera focus. Applying restores the wall and ends focus.`, action: 'Restore saved wall', tone: 'warn' };

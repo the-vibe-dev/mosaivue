@@ -586,6 +586,8 @@ svg { display: block; }
 .backend-setting { display: flex; flex-direction: column; gap: .45rem; margin: 1rem 1.25rem 0; }
 .backend-setting span { font-size: .82rem; font-weight: 700; }
 .backend-setting .select { width: 100%; }
+.renderer-performance-fields { border: 0; min-inline-size: 0; margin: 0; padding: 1rem 1.25rem 1.25rem; }
+.renderer-performance-fields .button { justify-self: start; }
 .quick-panel > .form-help { margin: .45rem 1.25rem 0; }
 .renderer-overview .panel > .form-help { margin: .45rem 1.25rem 1rem; }
 
@@ -732,3 +734,9 @@ body.editor-mode .editor-shell { height: 100vh; margin: 0; }
   .editor-display-state .button { padding: 8px; white-space: normal; max-width: 90px; }
   .editor-display-state .button .icon { width: 16px; height: 16px; }
 }
+
+.live-wall { position:relative; background:#101820; margin-top:1rem; overflow:hidden; }
+.live-tile { position:absolute; inset:0; width:100%; height:100%; padding:0; border:1px solid #27313c; background:#101820; color:#fff; cursor:zoom-in; }
+.live-tile video { display:block; width:100%; height:100%; }
+.live-tile span { position:absolute; left:0; bottom:0; max-width:100%; padding:4px 8px; background:#05090ccc; font-size:clamp(10px,1vw,15px); }
+.live-tile:focus-visible { outline:3px solid #69e0b8; outline-offset:-4px; }

@@ -1,7 +1,7 @@
 /** Featured camera on the left; remaining cameras fill balanced rows on the right. */
 export function templateGeometry(count) {
-    if (!Number.isInteger(count) || count < 2 || count > 10)
-        throw new RangeError('Template size must be 2–10');
+    if (!Number.isInteger(count) || count < 2 || count > 16)
+        throw new RangeError('Template size must be 2–16');
     const remainder = count - 1;
     const columns = Math.ceil(Math.sqrt(remainder / 2));
     const rows = Math.ceil(remainder / columns);

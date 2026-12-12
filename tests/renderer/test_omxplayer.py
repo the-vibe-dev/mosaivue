@@ -140,3 +140,16 @@ def test_monitor_requires_30_seconds_without_playback_confirmation(
     assert bool(restarted) is should_restart
     if should_restart:
         assert restarted[0]["last_restart_reason"] == "Playback unconfirmed for 30 seconds"
+
+
+def test_omx_crop_coordinates_and_snapshot(monkeypatch):
+    spec = _spec("rtsp://camera.example/live", "contain")
+    spec.source_width, spec.source_height = 1280, 720
+    spec.crop = {"left": .25, "right": .25, "top": .1, "bottom": .1}
+    args = OmxPlayerRenderer._player_args(spec)
+    assert args[args.index("--crop")+1] == "320 72 960 648"
+    backend = OmxPlayerRenderer()
+    backend._players[spec.slot_id] = SimpleNamespace(visible=True, spec=spec)
+    monkeypatch.setattr("mosaivue.services.stream_probe.capture_thumbnail", lambda *args, **kwargs: b"sample")
+    assert backend.snapshot(spec.slot_id) == b"sample"
+    assert backend.snapshot("unknown") is None

@@ -92,10 +92,12 @@ export async function login(username: string, password: string): Promise<AuthSta
   return state;
 }
 
-export async function setup(setupToken: string, username: string, password: string, rendererBackend: string): Promise<AuthState> {
+export async function setup(
+  setupToken: string, username: string, password: string, renderer: { renderer_backend: string; decoder_mode: string; output_fps: number },
+): Promise<AuthState> {
   const state = await api<AuthState>('/auth/setup', {
     method: 'POST',
-    body: JSON.stringify({ setup_token: setupToken, username, password, renderer_backend: rendererBackend }),
+    body: JSON.stringify({ setup_token: setupToken, username, password, ...renderer }),
   });
   setCsrf(state.csrf_token);
   return state;

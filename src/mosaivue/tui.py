@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from .db import get_session_factory
 from .renderer.rpc import RendererRPCClient, RendererRPCError
 from .security import CredentialCipher, KeyManager
@@ -50,7 +52,7 @@ def run_tui() -> None:
                     yield Button("Cancel", id="cancel")
                     yield Button("Save", id="save", variant="primary")
 
-        def on_button_pressed(self, event: Button.Pressed) -> None:
+        async def on_button_pressed(self, event: Button.Pressed) -> None:
             if event.button.id == "cancel":
                 self.dismiss(None)
                 return
@@ -97,14 +99,14 @@ def run_tui() -> None:
                     yield Static(id="system-info")
             yield Footer()
 
-        def on_mount(self) -> None:
+        async def on_mount(self) -> None:
             camera_table = self.query_one("#camera-table", DataTable)
-            camera_table.add_columns("Name", "Location", "Profiles", "State", key="columns")
+            camera_table.add_columns("Name", "Location", "Profiles", "State")
             layout_table = self.query_one("#layout-table", DataTable)
-            layout_table.add_columns("Name", "Revision", "Slots", "Active", key="columns")
-            self.action_refresh()
+            layout_table.add_columns("Name", "Revision", "Slots", "Active")
+            await self.action_refresh()
 
-        def action_refresh(self) -> None:
+        async def action_refresh(self) -> None:
             with get_session_factory()() as db:
                 cameras = CameraService(db, cipher).list()
                 layouts = LayoutService(db).list()
@@ -132,7 +134,7 @@ def run_tui() -> None:
                         key=layout.id,
                     )
             try:
-                renderer = RendererRPCClient().call_sync("status")
+                renderer = await RendererRPCClient().call("status")
             except RendererRPCError as exc:
                 renderer = {"state": "UNAVAILABLE", "error": str(exc), "streams": {}}
             self.query_one("#summary", Static).update(
@@ -141,7 +143,7 @@ def run_tui() -> None:
                 f"Active streams: {len(renderer.get('streams', {}))}\n"
                 f"Cameras: {len(cameras)}\nLayouts: {len(layouts)}"
             )
-            capabilities = detect_capabilities()
+            capabilities = await asyncio.to_thread(detect_capabilities)
             self.query_one("#system-info", Static).update(
                 f"Platform: {capabilities.get('pi_model') or capabilities.get('platform')}\n"
                 f"Kernel: {capabilities.get('kernel')}\n"
@@ -153,7 +155,7 @@ def run_tui() -> None:
         def action_add_camera(self) -> None:
             self.push_screen(AddCameraScreen(), self._camera_added)
 
-        def _camera_added(self, result: dict[str, str] | None) -> None:
+        async def _camera_added(self, result: dict[str, str] | None) -> None:
             if not result:
                 return
             from .schemas import CameraCreate, StreamProfileIn
@@ -169,11 +171,11 @@ def run_tui() -> None:
                     CameraService(db, cipher).create(payload)
                     db.commit()
                 self.notify("Camera saved", severity="information")
-                self.action_refresh()
+                await self.action_refresh()
             except Exception as exc:
                 self.notify(str(exc), severity="error")
 
-        def on_button_pressed(self, event: Button.Pressed) -> None:
+        async def on_button_pressed(self, event: Button.Pressed) -> None:
             if event.button.id == "add-camera":
                 self.action_add_camera()
             elif event.button.id == "activate-layout":
@@ -182,12 +184,16 @@ def run_tui() -> None:
                     return
                 row_key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
                 try:
-                    RendererRPCClient().call_sync("apply_layout", layout_id=row_key)
                     with get_session_factory()() as db:
-                        LayoutService(db).activate(row_key)
+                        service = LayoutService(db)
+                        revision = service.current_revision(service.get(row_key))
+                        if revision is None:
+                            raise ValueError("Layout has no current revision")
+                        await RendererRPCClient().call("apply_layout", layout_id=row_key, revision=revision.revision, revision_id=revision.id)
+                        service.activate(row_key, revision_number=revision.revision, revision_id=revision.id)
                         db.commit()
                     self.notify("Layout activated")
-                    self.action_refresh()
+                    await self.action_refresh()
                 except Exception as exc:
                     self.notify(str(exc), severity="error")
             elif event.button.id == "test-camera":
@@ -198,8 +204,8 @@ def run_tui() -> None:
                 row_key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
                 try:
                     with get_session_factory()() as db:
-                        _, _, stream_url = CameraService(db, cipher).resolve_stream_url(row_key)
-                        result = probe_stream(stream_url)
+                        _, profile, stream_url = CameraService(db, cipher).resolve_stream_url(row_key)
+                    result = await asyncio.to_thread(probe_stream, stream_url, transport=profile.transport)
                     if result.get("success"):
                         dimensions = "x".join(
                             str(value) for value in (result.get("width"), result.get("height")) if value
@@ -233,7 +239,7 @@ def run_tui() -> None:
                         CameraService(db, cipher).delete(row_key)
                         db.commit()
                     self.notify("Camera removed")
-                    self.action_refresh()
+                    await self.action_refresh()
                 except Exception as exc:
                     self.notify(str(exc), severity="error")
 

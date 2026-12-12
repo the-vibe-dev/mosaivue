@@ -43,7 +43,7 @@ renderer_app = typer.Typer(no_args_is_help=True, help="Manage the renderer")
 config_app = typer.Typer(no_args_is_help=True, help="Validate and inspect configuration")
 security_app = typer.Typer(no_args_is_help=True, help="Security checks")
 migrate_app = typer.Typer(no_args_is_help=True, help="Migration tools")
-update_app = typer.Typer(no_args_is_help=True, help="Update Mosaivue")
+update_app = typer.Typer(no_args_is_help=False, help="Update Mosaivue")
 app.add_typer(camera_app, name="camera")
 app.add_typer(layout_app, name="layout")
 app.add_typer(rotation_app, name="rotation")
@@ -236,6 +236,10 @@ def camera_edit(
                     priority=current.priority if current else 0,
                 )
             ]
+            updates["stream_profiles"].extend(
+                StreamProfileIn.model_validate(profile, from_attributes=True)
+                for profile in camera.stream_profiles[1:]
+            )
         if not updates:
             raise typer.BadParameter("Provide at least one field to change")
         updated = service.update(camera_id, CameraUpdate(**updates))
@@ -250,8 +254,8 @@ def camera_test(camera_id: str, json_output: bool = typer.Option(False, "--json"
     try:
         with get_session_factory()() as db:
             service = CameraService(db, cipher)
-            _, _, url = service.resolve_stream_url(camera_id)
-            result = probe_stream(url)
+            _, profile, url = service.resolve_stream_url(camera_id)
+            result = probe_stream(url, transport=profile.transport)
     except (KeyError, StreamProbeUnavailable, RuntimeError, TimeoutError) as exc:
         _print({"success": False, "error": str(exc)}, json_output)
         raise typer.Exit(2) from exc
@@ -312,8 +316,11 @@ def layout_activate(layout_id: str) -> None:
     with get_session_factory()() as db:
         service = LayoutService(db)
         layout = service.get(layout_id)
-        result = client.call_sync("apply_layout", layout_id=layout.id, revision=layout.current_revision)
-        service.activate(layout_id)
+        revision = service.current_revision(layout)
+        if revision is None:
+            raise typer.BadParameter("Layout has no current revision")
+        result = client.call_sync("apply_layout", layout_id=layout.id, revision=revision.revision, revision_id=revision.id)
+        service.activate(layout_id, revision_number=revision.revision, revision_id=revision.id)
         db.commit()
     console.print(f"[green]Activated[/green] {layout.name}")
     console.print(result)
@@ -599,7 +606,9 @@ def logs_command(
     renderer: bool = False,
     follow: bool = typer.Option(False, "--follow", "-f"),
 ) -> None:
-    command = ["journalctl", "--since", since]
+    from .api.routes_logs import journal_since
+
+    command = ["journalctl", "--since", journal_since(since)]
     command += ["-u", "mosaivue-renderer.service"] if renderer else ["-u", "mosaivue-server.service", "-u", "mosaivue-renderer.service"]
     if follow:
         command.append("-f")
@@ -628,14 +637,15 @@ def _install_prefix() -> Path:
 
 @update_app.command("check")
 def update_check() -> None:
-    settings = load_settings()
-    console.print(
-        {
-            "current_version": __version__,
-            "update_checks_enabled": settings.update_checks_enabled,
-            "release_api_configured": bool(os.environ.get("MOSAIVUE_RELEASE_API")),
-        }
-    )
+    from fastapi import HTTPException
+
+    from .api.routes_update import check_update
+
+    try:
+        console.print(check_update(None))
+    except HTTPException as exc:
+        console.print(exc.detail)
+        raise typer.Exit(1) from exc
 
 
 @update_app.callback(invoke_without_command=True)
@@ -651,6 +661,42 @@ def update_default(ctx: typer.Context) -> None:
     if os.geteuid() != 0:
         command.insert(0, "sudo")
     raise typer.Exit(subprocess.run(command, check=False).returncode)
+
+
+@app.command("appliance")
+def appliance(action: str, archive: Path, apply: bool = typer.Option(False, "--apply")) -> None:
+    """Create, inspect or restore an offline encrypted appliance snapshot."""
+    from getpass import getpass
+
+    from .services import recovery
+
+    if action not in {"create", "inspect", "restore"}:
+        raise typer.BadParameter("Choose create, inspect or restore")
+    try:
+        if action != "inspect":
+            recovery.require_offline()
+        password = getpass("Archive passphrase: ")
+        if action == "create":
+            if getpass("Repeat passphrase: ") != password:
+                raise ValueError("Passphrases differ")
+            payload = recovery.create(Path("/"), password)
+            with archive.open("xb") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(payload)
+            return
+        with archive.open("rb") as stream:
+            manifest, files = recovery.read(stream.read(recovery.LIMIT + 1), password)
+        console.print_json(data=manifest)
+        if action == "restore":
+            if not apply:
+                console.print("Preview only. Add --apply to replace appliance state.")
+                return
+            recovery.restore(Path("/"), manifest, files)
+            subprocess.run(["systemctl", "daemon-reload"], check=True)
+            console.print("Restored. Start the renderer and server when ready.")
+    except (ValueError, OSError) as exc:
+        console.print(str(exc))
+        raise typer.Exit(1) from exc
 
 
 @app.command("uninstall")

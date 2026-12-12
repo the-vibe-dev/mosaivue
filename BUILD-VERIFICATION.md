@@ -1,3 +1,15 @@
+# Build verification for 0.2.0b1 development
+
+Software checks on December 12, 2026 covered the following paths.
+
+- 475 Python tests passed in the normal run. Both skipped ownership tests passed separately with namespace root privileges. The frontend build and 53 JavaScript tests passed.
+- Ten Chromium workflows passed. Additional checks covered narrow and wide screens, keyboard focus and four simultaneous synthetic H.264 feeds.
+- GStreamer decoded four synthetic RTSP streams, rotated a tile and confirmed all four streams after reapplying the layout. Two installed renderer processes on separate virtual X screens reported four live tiles at 1280×720 and one at 800×600.
+- A local Mosquitto broker received Home Assistant discovery messages and exercised the command path.
+- A clean Debian 13 install used an isolated filesystem with package installation enabled and service startup disabled. A forced upgrade failure after switching releases restored the prior release, database, key and settings. A subsequent upgrade succeeded.
+
+These checks leave physical HDMI, systemd boot, vendor PTZ and device endurance unverified. See the [hardware test plan](docs/hardware-test-plan.md) before publishing. The results below belong to an earlier build.
+
 # Build verification - 0.1.0b5 review candidate
 
 The supplied b5 candidate was reviewed on November 13, 2026 (America/New_York); execution logs use UTC. Detailed review reports and prior appliance evidence are retained locally in the ignored `.private-reviews/` directory.

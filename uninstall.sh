@@ -32,8 +32,11 @@ if [[ "$NON_INTERACTIVE" -eq 0 ]]; then
   read -r -p "Remove logs/cache? [y/N] " v; [[ "$v" =~ ^[Yy]$ ]] && REMOVE_LOGS=1
   read -r -p "Remove the mosaivue service account? [y/N] " v; [[ "$v" =~ ^[Yy]$ ]] && REMOVE_USER=1
 fi
-systemctl disable --now mosaivue-server.service mosaivue-renderer.service 2>/dev/null || true
-rm -f /etc/systemd/system/mosaivue-server.service /etc/systemd/system/mosaivue-renderer.service /etc/systemd/system/mosaivue.target
+while read -r unit _; do
+  [[ "$unit" == mosaivue-output@?*.service ]] && systemctl disable --now "$unit" || true
+done < <(systemctl list-unit-files 'mosaivue-output@*.service' --no-legend --no-pager 2>/dev/null)
+systemctl disable --now mosaivue-automation.service mosaivue-server.service mosaivue-renderer.service 2>/dev/null || true
+rm -f /etc/systemd/system/mosaivue-output@.service /etc/systemd/system/mosaivue-automation.service /etc/systemd/system/mosaivue-server.service /etc/systemd/system/mosaivue-renderer.service /etc/systemd/system/mosaivue.target
 # Remove only drop-ins owned by the installer; preserve administrator overrides.
 rm -f /etc/systemd/system/mosaivue-renderer.service.d/rockchip-devices.conf \
   /etc/systemd/system/mosaivue-renderer.service.d/gpu-devices.conf \

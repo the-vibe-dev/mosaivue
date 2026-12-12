@@ -1,0 +1,42 @@
+alembic==1.20.0
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.15.1
+certifi==2026.10.18
+cffi==2.1.1 ; platform_python_implementation != 'PyPy'
+click==8.5.0
+colorama==0.4.6 ; sys_platform == 'win32'
+cryptography==50.0.2
+defusedxml==0.7.1
+fastapi==0.146.0
+greenlet==3.5.6 ; (python_full_version < '3.14' and platform_machine == 'AMD64') or (python_full_version < '3.14' and platform_machine == 'WIN32') or (python_full_version < '3.14' and platform_machine == 'aarch64') or (python_full_version < '3.14' and platform_machine == 'amd64') or (python_full_version < '3.14' and platform_machine == 'ppc64le') or (python_full_version < '3.14' and platform_machine == 'win32') or (python_full_version < '3.14' and platform_machine == 'x86_64')
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.20
+linkify-it-py==2.2.0
+mako==1.4.3
+markdown-it-py==4.2.0
+markupsafe==3.0.4
+mdit-py-plugins==0.6.1
+mdurl==0.1.2
+opentelemetry-api==1.45.1
+packaging==25.0
+paho-mqtt==2.1.0
+platformdirs==4.13.5
+psutil==7.2.2
+pycparser==3.11 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
+pydantic==2.14.3
+pydantic-core==2.50.4
+pygments==2.21.0
+python-multipart==0.0.32
+pyyaml==6.0.3
+rich==14.3.4
+shellingham==1.5.4
+sqlalchemy==2.0.38
+starlette==1.9.0
+textual==3.7.1
+typer==0.27.3
+typing-extensions==4.16.0
+typing-inspection==0.4.4
+uvicorn==0.54.0

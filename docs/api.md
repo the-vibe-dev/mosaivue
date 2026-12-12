@@ -38,3 +38,5 @@ curl -b cookies.txt -H "X-CSRF-Token: $CSRF" \
 ```
 
 `/events` is an authenticated Server-Sent Events stream for renderer state, camera health, layout activation, and rotation changes.
+
+See [live view and automation](live-and-automation.md) for access roles, integration keys, playlists, readiness and backup validation. The local API references are available at `/api/docs` and `/api/redoc`.

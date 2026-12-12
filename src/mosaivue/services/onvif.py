@@ -1,8 +1,4 @@
-"""Bounded ONVIF Media1 discovery at a user-supplied device endpoint.
-
-Only read operations are sent to the camera. Network multicast discovery,
-Media2-only devices, PTZ, and changes to the camera's encoder are not implemented.
-"""
+"""ONVIF profile onboarding and bounded camera controls."""
 from __future__ import annotations
 
 import asyncio
@@ -25,6 +21,7 @@ from ..schemas_onvif import (
     OnvifImport,
     OnvifProfile,
     OnvifProfiles,
+    PtzRequest,
     validate_device_url,
 )
 from ..security import strip_url_credentials
@@ -32,6 +29,8 @@ from ..security import strip_url_credentials
 SOAP = "http://www.w3.org/2003/05/soap-envelope"
 DEVICE = "http://www.onvif.org/ver10/device/wsdl"
 MEDIA = "http://www.onvif.org/ver10/media/wsdl"
+MEDIA2 = "http://www.onvif.org/ver20/media/wsdl"
+PTZ = "http://www.onvif.org/ver20/ptz/wsdl"
 SCHEMA = "http://www.onvif.org/ver10/schema"
 WSSE = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
 WSU = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"
@@ -86,7 +85,7 @@ def _parse_xml(body: bytes, operation: str) -> ET.Element:
         values = " ".join(fault.itertext()).lower()
         if any(value in values for value in ("notauthorized", "unauthorized", "authentication", "security")):
             raise OnvifError("ONVIF authentication failed; check credentials and camera time synchronization")
-        raise OnvifError(f"Camera rejected ONVIF {operation}; check Media1 support")
+        raise OnvifError(f"Camera rejected ONVIF {operation}; check device service support")
     response = root.find(f".//{{*}}{operation}Response")
     if response is None:
         raise OnvifError(f"Device did not return an ONVIF {operation} response")
@@ -134,6 +133,7 @@ class OnvifClient:
     def __init__(self, client: httpx.AsyncClient, connection: OnvifConnection):
         self.client = client
         self.connection = connection
+        self.media = MEDIA
 
     async def _request(self, url: str, namespace: str, operation: ET.Element) -> ET.Element:
         name = operation.tag.rsplit("}", 1)[-1]
@@ -180,15 +180,33 @@ class OnvifClient:
                 raise OnvifError("Camera uses an unsupported or malformed HTTP authentication challenge") from exc
         raise OnvifError("ONVIF authentication failed")
 
+    async def service(self, namespace: str) -> str:
+        request = ET.Element(f"{{{DEVICE}}}GetServices")
+        _element(request, DEVICE, "IncludeCapability", "false")
+        services = await self._request(self.connection.device_url, DEVICE, request)
+        for service in services.findall("{*}Service"):
+            if _text(service, "{*}Namespace") == namespace:
+                return _same_device_url(_text(service, "{*}XAddr"), self.connection.device_url)
+        raise OnvifError("Camera does not advertise the requested ONVIF service")
+
     async def list_profiles(self) -> tuple[str, OnvifProfiles]:
-        operation = ET.Element(f"{{{DEVICE}}}GetCapabilities")
-        _element(operation, DEVICE, "Category", "Media")
-        capabilities = await self._request(self.connection.device_url, DEVICE, operation)
-        media_url = _text(capabilities, ".//{*}Media/{*}XAddr")
-        if not media_url:
-            raise OnvifError("No ONVIF Media1 service was advertised; Media2-only cameras require manual RTSP setup")
-        media_url = _same_device_url(media_url, self.connection.device_url)
-        response = await self._request(media_url, MEDIA, ET.Element(f"{{{MEDIA}}}GetProfiles"))
+        media_url = ""
+        if self.connection.media != "media2":
+            operation = ET.Element(f"{{{DEVICE}}}GetCapabilities")
+            _element(operation, DEVICE, "Category", "Media")
+            capabilities = await self._request(self.connection.device_url, DEVICE, operation)
+            media_url = _text(capabilities, ".//{*}Media/{*}XAddr")
+        if media_url:
+            media_url = _same_device_url(media_url, self.connection.device_url)
+        elif self.connection.media == "media1":
+            raise OnvifError("Camera did not advertise Media1")
+        else:
+            self.media = MEDIA2
+            media_url = await self.service(MEDIA2)
+        operation = ET.Element(f"{{{self.media}}}GetProfiles")
+        if self.media == MEDIA2:
+            _element(operation, MEDIA2, "Type", "VideoEncoder")
+        response = await self._request(media_url, self.media, operation)
         elements = response.findall("{*}Profiles")
         if len(elements) > MAX_PROFILES:
             raise OnvifError("Camera advertises more than 32 profiles; use manual RTSP setup for this device")
@@ -198,7 +216,8 @@ class OnvifClient:
         names: set[str] = set()
         for item in elements:
             token = item.get("token", "")
-            encoder = item.find("{*}VideoEncoderConfiguration")
+            encoder = item.find("{*}Configurations/{*}VideoEncoder" if self.media == MEDIA2
+                                else "{*}VideoEncoderConfiguration")
             if not token or len(token) > 512 or token in seen or encoder is None:
                 warnings.append("Skipped a duplicate, invalid, or non-video ONVIF profile")
                 continue
@@ -226,10 +245,16 @@ class OnvifClient:
                 bitrate=int(bitrate * 1000) if bitrate is not None else None,
             ))
         if not profiles:
-            raise OnvifError("No supported video profiles were found on the ONVIF Media1 service")
+            raise OnvifError("No supported video profiles were found on the ONVIF service")
         return media_url, OnvifProfiles(profiles=profiles, warnings=warnings)
 
     async def stream_uri(self, media_url: str, token: str) -> str:
+        if self.media == MEDIA2:
+            operation = ET.Element(f"{{{MEDIA2}}}GetStreamUri")
+            _element(operation, MEDIA2, "Protocol", "RTSP")
+            _element(operation, MEDIA2, "ProfileToken", token)
+            result = await self._request(media_url, MEDIA2, operation)
+            return _same_device_url(_text(result, ".//{*}Uri"), self.connection.device_url, stream=True)
         operation = ET.Element(f"{{{MEDIA}}}GetStreamUri")
         setup = _element(operation, MEDIA, "StreamSetup")
         _element(setup, SCHEMA, "Stream", "RTP-Unicast")
@@ -239,6 +264,34 @@ class OnvifClient:
         response = await self._request(media_url, MEDIA, operation)
         uri = _text(response, ".//{*}Uri")
         return _same_device_url(uri, self.connection.device_url, stream=True)
+
+
+async def ptz(connection: PtzRequest) -> dict:
+    command = connection.command
+    operation = {"presets": "GetPresets", "goto": "GotoPreset", "stop": "Stop"}.get(command, "RelativeMove")
+    body = ET.Element(f"{{{PTZ}}}{operation}")
+    _element(body, PTZ, "ProfileToken", connection.profile_token)
+    if command == "goto":
+        if not connection.preset:
+            raise OnvifError("Choose a preset")
+        _element(body, PTZ, "PresetToken", connection.preset)
+    elif operation == "RelativeMove":
+        translation = _element(body, PTZ, "Translation")
+        if command in {"in", "out"}:
+            _element(translation, SCHEMA, "Zoom").set("x", "0.1" if command == "in" else "-0.1")
+        else:
+            vector = _element(translation, SCHEMA, "PanTilt")
+            vector.set("x", {"left": "-0.1", "right": "0.1"}.get(command, "0"))
+            vector.set("y", {"down": "-0.1", "up": "0.1"}.get(command, "0"))
+    try:
+        async with asyncio.timeout(15), _client() as client:
+            camera = OnvifClient(client, connection)
+            endpoint = await camera.service(PTZ)
+            result = await camera._request(endpoint, PTZ, body)
+            return {"presets": [{"token": item.get("token"), "name": _text(item, "{*}Name") or item.get("token")}
+                                for item in result.findall("{*}Preset")[:128] if item.get("token")]}
+    except TimeoutError as exc:
+        raise OnvifError("PTZ request timed out") from exc
 
 
 def _client() -> httpx.AsyncClient:

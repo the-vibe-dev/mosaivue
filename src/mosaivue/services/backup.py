@@ -60,7 +60,8 @@ def export_configuration(
                 {
                     "id": profile.id,
                     "name": profile.name,
-                    "url": profile.url,
+                    "url": profile.url if include_credentials else "rtsp://missing.invalid/reenter-source",
+                    "source_omitted": not include_credentials,
                     "transport": profile.transport,
                     "codec": profile.codec,
                     "width": profile.width,
@@ -325,6 +326,12 @@ def _import_validated_configuration(
                 profile.name = f"__restore_{uuid4()}"
         db.flush()
         for stream, profile in pairs:
+            omitted = stream["url"] == "rtsp://missing.invalid/reenter-source"
+            if omitted:
+                if profile is not None:
+                    stream["url"] = profile.url
+                else:
+                    camera.enabled = False
             if profile is None:
                 profile = StreamProfile()
                 camera.stream_profiles.append(profile)
@@ -386,7 +393,14 @@ def _import_validated_configuration(
         if existing is None:
             db.add(item)
         counts["schedules"] += 1
+    from .playlists import PREFIX, Playlist, validate_playlist
+
     for key, value in document["settings"].items():
+        if key.startswith(PREFIX):
+            playlist = Playlist.model_validate(value)
+            playlist.layout_ids = [layout_map[identifier] for identifier in playlist.layout_ids]
+            validate_playlist(db, playlist)
+            value = playlist.model_dump()
         setting = db.get(Setting, key) or Setting(key=key, value=value)
         setting.value = value
         db.add(setting)
@@ -404,7 +418,16 @@ def _import_validated_configuration(
         if errors:
             raise BackupValidationError("Merged configuration leaves a layout with missing camera, stream profile, or rotation references")
         if layout.active:
-            revision.status = "active"
+            applied = max((r for r in layout.revisions if r.status == "active"),
+                          key=lambda r: r.revision, default=revision)
+            errors, _ = service.validate(LayoutData.model_validate(applied.data))
+            if errors:
+                raise BackupValidationError("Applied revision contains missing references")
+            for candidate in layout.revisions:
+                if candidate is applied:
+                    candidate.status = "active"
+                elif candidate.status == "active":
+                    candidate.status = "draft"
     # Validate untouched groups as well: merging a camera must not leave an
     # unrelated rotation pointing to one of its removed profiles.
     owners = dict(db.execute(select(StreamProfile.id, StreamProfile.camera_id)).all())

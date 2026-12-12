@@ -29,6 +29,7 @@ mosaivue.db
 *.sqlite
 *.sqlite3
 *.cwbackup
+*.mvappliance
 mosaivue-support*.zip
 .pi
 .env

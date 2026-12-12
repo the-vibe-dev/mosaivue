@@ -15,7 +15,7 @@
     "licenseListVersion": "3.25"
   },
   "dataLicense": "CC0-1.0",
-  "documentNamespace": "https://github.com/the-vibe-dev/mosaivue/spdx/0.1.0b5",
+  "documentNamespace": "https://github.com/the-vibe-dev/mosaivue/spdx/0.2.0b1",
   "missingFromBuildEnvironment": [],
   "name": "Mosaivue Python runtime dependency inventory",
   "packages": [
@@ -27,7 +27,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "name": "mosaivue",
-      "versionInfo": "0.1.0b5"
+      "versionInfo": "0.2.0b1"
     },
     {
       "SPDXID": "SPDXRef-Package-alembic",
@@ -38,7 +38,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT",
       "name": "alembic",
-      "versionInfo": "1.20.1"
+      "versionInfo": "1.20.0"
     },
     {
       "SPDXID": "SPDXRef-Package-annotated-doc",
@@ -49,7 +49,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT",
       "name": "annotated-doc",
-      "versionInfo": "0.0.6"
+      "versionInfo": "0.0.5"
     },
     {
       "SPDXID": "SPDXRef-Package-annotated-types",
@@ -71,7 +71,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT",
       "name": "anyio",
-      "versionInfo": "4.16.0"
+      "versionInfo": "4.15.1"
     },
     {
       "SPDXID": "SPDXRef-Package-certifi",
@@ -82,7 +82,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MPL-2.0",
       "name": "certifi",
-      "versionInfo": "2026.10.23"
+      "versionInfo": "2026.10.18"
     },
     {
       "SPDXID": "SPDXRef-Package-cffi",
@@ -104,7 +104,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "BSD-3-Clause",
       "name": "click",
-      "versionInfo": "8.5.1"
+      "versionInfo": "8.5.0"
     },
     {
       "SPDXID": "SPDXRef-Package-cryptography",
@@ -137,7 +137,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT",
       "name": "fastapi",
-      "versionInfo": "0.162.7"
+      "versionInfo": "0.146.0"
     },
     {
       "SPDXID": "SPDXRef-Package-greenlet",
@@ -214,7 +214,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT License",
       "name": "markdown-it-py",
-      "versionInfo": "4.3.0"
+      "versionInfo": "4.2.0"
     },
     {
       "SPDXID": "SPDXRef-Package-MarkupSafe",
@@ -247,7 +247,29 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "Apache-2.0",
       "name": "opentelemetry-api",
-      "versionInfo": "1.45.2"
+      "versionInfo": "1.45.1"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-packaging",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "homepage": "Documentation, https://packaging.pypa.io/",
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "Apache Software License AND BSD License",
+      "name": "packaging",
+      "versionInfo": "25.0"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-paho-mqtt",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "homepage": "Homepage, http://eclipse.org/paho",
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "EPL-2.0 OR BSD-3-Clause",
+      "name": "paho-mqtt",
+      "versionInfo": "2.1.0"
     },
     {
       "SPDXID": "SPDXRef-Package-platformdirs",
@@ -258,7 +280,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT",
       "name": "platformdirs",
-      "versionInfo": "4.14.5"
+      "versionInfo": "4.13.5"
     },
     {
       "SPDXID": "SPDXRef-Package-psutil",
@@ -280,7 +302,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "BSD-3-Clause",
       "name": "pycparser",
-      "versionInfo": "3.12"
+      "versionInfo": "3.11"
     },
     {
       "SPDXID": "SPDXRef-Package-pydantic",
@@ -324,7 +346,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "Apache-2.0",
       "name": "python-multipart",
-      "versionInfo": "0.0.33"
+      "versionInfo": "0.0.32"
     },
     {
       "SPDXID": "SPDXRef-Package-PyYAML",
@@ -379,7 +401,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "BSD-3-Clause",
       "name": "starlette",
-      "versionInfo": "1.10.0"
+      "versionInfo": "1.9.0"
     },
     {
       "SPDXID": "SPDXRef-Package-textual",
@@ -401,7 +423,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT",
       "name": "typer",
-      "versionInfo": "0.29.1"
+      "versionInfo": "0.27.3"
     },
     {
       "SPDXID": "SPDXRef-Package-typing-inspection",
@@ -412,7 +434,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT",
       "name": "typing-inspection",
-      "versionInfo": "0.4.5"
+      "versionInfo": "0.4.4"
     },
     {
       "SPDXID": "SPDXRef-Package-typing-extensions",
@@ -475,6 +497,16 @@
     },
     {
       "relatedSpdxElement": "SPDXRef-Package-httpx",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-Mosaivue"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-packaging",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-Mosaivue"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-paho-mqtt",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-Package-Mosaivue"
     },
@@ -565,11 +597,6 @@
     },
     {
       "relatedSpdxElement": "SPDXRef-Package-annotated-doc",
-      "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-Package-fastapi"
-    },
-    {
-      "relatedSpdxElement": "SPDXRef-Package-anyio",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-Package-fastapi"
     },
@@ -705,11 +732,6 @@
     },
     {
       "relatedSpdxElement": "SPDXRef-Package-annotated-doc",
-      "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-Package-typer"
-    },
-    {
-      "relatedSpdxElement": "SPDXRef-Package-pydantic",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-Package-typer"
     },

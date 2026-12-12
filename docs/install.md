@@ -8,14 +8,25 @@
 - For NVIDIA GPU passthrough on Ubuntu, install Ubuntu's NVIDIA driver and an Xorg display before selecting `ximagesink`. The installer supplies the X11 GStreamer plugin (`gstreamer1.0-x`) but does not install a vendor GPU driver. Confirm an active output mode with `DISPLAY=:0 xrandr --query` and inspect the physical monitor; a virtual X screen can run while no monitor receives a picture.
 - Camera RTSP/RTSPS URLs and credentials for first-run setup. They are entered in the web UI and are not needed to install the software.
 
-Legacy 32-bit Pi images can use OMXPlayer for HDMI hardware overlays when it is
-installed by the operating system. Set
-`"renderer_backend": "omxplayer"` in `/etc/mosaivue/config.json` before starting
-`mosaivue-renderer.service`; `auto` selects it on Pi 1–3 and Zero when installed.
-The setup token for the local administrator is in `/etc/mosaivue/setup-token`.
-The first-run setup and Dashboard also offer available player choices. Web
-choices are saved in `/var/lib/mosaivue/renderer-backend.json` and take priority
-over the base config file.
+## Choosing a renderer on Raspberry Pi
+
+**Use OMXPlayer on a Pi 3 or Pi 4 with a working 32-bit Raspberry Pi OS 11
+(Bullseye) installation and legacy graphics.** OMXPlayer must already be
+installed. The tested Pi 4 uses the firmware KMS (FKMS) driver. Both tested
+walls ran seven tiles at 1920×1080 through OMXPlayer's hardware playback path.
+
+Keep **Automatic** in first-run setup to select OMXPlayer on Pi 1–3 and Zero
+when available, and on 32-bit Pi 4 with firmware KMS active. To select it
+explicitly, choose **OMXPlayer** in setup or install with:
+
+```bash
+sudo ./install.sh --renderer omxplayer
+```
+
+Use **GStreamer** on a Pi running current Raspberry Pi OS with full KMS. If
+you're evaluating a newer OS for an existing OMXPlayer wall, try it on a spare
+card and check hardware decode with your live feeds and rotation before switching.
+The local administrator setup token is in `/etc/mosaivue/setup-token`.
 
 ## Curl install
 
@@ -30,19 +41,37 @@ cd mosaivue-0.1.0b2
 sudo bash installer/install-local.sh
 ```
 
-The fixed release URLs select b2 rather than the newest release or the b5 development candidate. Stop if the checksum fails. Inspect the extracted scripts before running them as root. The local installer installs dependencies and prints the setup URL and one-time administrator token. A checksum detects a mismatched download; it is not an independent signature.
+The fixed release URLs select b2 rather than the newest release or the development build. Stop if the checksum fails. Inspect the extracted scripts before running them as root. The local installer installs dependencies and prints the setup URL and one-time administrator token. A checksum detects a mismatched download; it is not an independent signature.
 
 ## Development candidate from a local source archive
 
 ```bash
-tar -xzf mosaivue-0.1.0b5-source.tar.gz
-cd mosaivue-0.1.0b5
+tar -xzf mosaivue-0.2.0b1-source.tar.gz
+cd mosaivue-0.2.0b1
 sudo ./install.sh
 ```
 
 The installer detects OS, architecture, Pi model, kernel, DRM connectors, installed multimedia tools, CPU, RAM, and codec/plugin availability. It creates the `mosaivue` service account, builds a virtual environment with access to system PyGObject, installs dependencies, initializes the database/key/token, installs hardened systemd units, probes video decoders, runs a capability smoke test, and starts the services. Re-running the command stages a separate release and preserves a database and key snapshot before migration.
 
 The decoder probe runs as the `mosaivue` service account. The installer also grants detected NVIDIA device nodes to the sandboxed renderer; DRM and V4L2 device classes and Rockchip MPP devices are covered by their service rules. For H.264, H.265, and JPEG, it enumerates installed GStreamer decoders and tests each with a short synthetic stream. A working hardware decoder is preferred for fixed tiles; a working software decoder is preferred for rotating tiles because long-running hardware decoder switching stalled on the tested ROCK Pi and NVIDIA walls. The installer saves the choices and probe results in `/var/lib/mosaivue/decoder-policy.json`; `mosaivue doctor --json` includes them. Stream health reports the decoder actually selected by GStreamer. The probe tests basic decode and device access; it cannot guarantee that every camera profile or a complete physical wall will work. If a fixed tile gets no first frame, the renderer tries a probed software decoder and persists it only after real frames arrive. A later installer re-probe retains that verified choice while it still passes, so an upgrade does not silently restore a decoder that failed the wall. Re-run the installer after changing GPU drivers or GStreamer plugins to refresh the available candidates and device rules. If no candidate passes, GStreamer retains automatic decoder selection for that codec.
+
+For a GStreamer appliance that can sustain 15 FPS, configure the target and
+explicitly retry probed hardware decoders on fixed tiles with:
+
+```bash
+sudo ./install.sh --renderer gstreamer --decoder-mode hardware --output-fps 15
+```
+
+First-run setup and **Renderer & performance** offer the same preferences.
+Automatic decoding uses the probed policy and saves a software fallback once a
+live fixed stream produces frames with it. Prefer hardware tries the probed
+hardware decoder on fixed tiles even when the automatic policy recorded a
+software fallback. Recovery in this mode is per tile, and rotation keeps its
+probed decoder preference. Software mode selects software decoding for all
+GStreamer tiles. The wall target defaults to 5 FPS and accepts 1–60 FPS.
+Omitted installer flags preserve saved preferences. Saved preferences in
+`/var/lib/mosaivue/renderer-backend.json` take precedence over the base config,
+and environment overrides take precedence over both.
 
 On Rockchip systems with an MPP decoder, KMS sink, and the required GStreamer
 plugins, the installer also normalizes rotating cameras to 640×360 I420 at 15
@@ -190,3 +219,11 @@ sudo mosaivue uninstall
 ```
 
 The default removes services and application releases while preserving `/etc/mosaivue` and `/var/lib/mosaivue`. Those locations are only deleted after an explicit choice or `--purge`.
+
+## Development build verification
+
+The source installer uses `installer/runtime-constraints.txt` to select Python dependency versions, including the bridge client. Keep it in sync with the ARM wheel manifest. A release directory contains `runtime-installed.txt` and `media-installed.txt` for comparing installed packages across devices. OS packages come from the selected distribution repositories and can change over time.
+
+The release workflow requires hardware evidence before publishing. It generates signed GitHub build attestations for published artifacts. For an artifact from that workflow, use `gh attestation verify FILE --repo the-vibe-dev/mosaivue`. An unsigned development archive is suitable for controlled testing only.
+
+See [appliance recovery](appliance-recovery.md), [external controls](automation.md), and [display settings](renderer.md) before changing an existing wall.

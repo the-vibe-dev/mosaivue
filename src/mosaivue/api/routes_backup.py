@@ -6,9 +6,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..models import Layout
+from ..models import Layout, LayoutRevision
 from ..renderer.rpc import RendererRPCError
 from ..schemas import BackupRequest, ImportRequest
 from ..services.backup import (
@@ -17,6 +18,7 @@ from ..services.backup import (
     export_configuration,
     import_configuration,
     read_backup,
+    validate_export,
 )
 from ..services.backup_validation import BackupValidationError
 from .dependencies import CSRF, DB, Auth, get_cipher
@@ -82,6 +84,18 @@ async def restore(
     return {"ok": True, "imported": counts, **state}
 
 
+@router.post("/validate")
+def validate_import(payload: ImportRequest, db: DB, _: CSRF) -> dict[str, object]:
+    try:
+        validate_export(payload.document)
+        with db.begin_nested() as check:
+            counts = import_configuration(db, get_cipher(), payload.document, merge=payload.merge)
+            check.rollback()
+    except (ValueError, KeyError, TypeError, IntegrityError) as exc:
+        raise HTTPException(422, "Invalid configuration or conflicting references") from exc
+    return {"valid": True, "imported": counts, "merge": payload.merge}
+
+
 @router.post("/import")
 async def import_config(payload: ImportRequest, request: Request, db: DB, _: CSRF) -> dict[str, object]:
     try:
@@ -105,9 +119,12 @@ async def _finish_import(request: Request, db: Session) -> dict[str, object]:
             "renderer_applied": False,
             "renderer_warning": "No active layout is selected. Restart the renderer to clear any old output, then choose a layout.",
         }
+    applied = db.scalar(select(LayoutRevision).where(
+        LayoutRevision.layout_id == active.id, LayoutRevision.status == "active",
+    ).order_by(LayoutRevision.revision.desc()))
     try:
         await request.app.state.renderer.call(
-            "apply_layout", layout_id=active.id, revision=active.current_revision
+            "apply_layout", layout_id=active.id, revision=applied.revision if applied else active.current_revision
         )
     except RendererRPCError:
         return {

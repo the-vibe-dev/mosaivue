@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException
+from packaging.version import InvalidVersion, Version
 
 from .. import __version__
 from ..config import load_settings
@@ -18,7 +19,7 @@ def check_update(_: Auth) -> dict[str, object]:
     settings = load_settings()
     if not settings.update_checks_enabled:
         return {"enabled": False, "current_version": __version__, "update_available": False}
-    api_url = os.environ.get("MOSAIVUE_RELEASE_API")
+    api_url = os.environ.get("MOSAIVUE_RELEASE_API", "https://api.github.com/repos/the-vibe-dev/mosaivue/releases?per_page=20")
     if not api_url:
         return {
             "enabled": True,
@@ -42,8 +43,21 @@ def check_update(_: Auth) -> dict[str, object]:
         )
         response.raise_for_status()
         document = response.json()
-        if not isinstance(document, dict):
-            raise ValueError("Release API did not return an object")
+        releases = document if isinstance(document, list) else [document]
+        candidates = []
+        current = Version(__version__)
+        for release in releases:
+            if not isinstance(release, dict) or release.get("draft"):
+                continue
+            try:
+                version = Version(str(release.get("tag_name", "")))
+            except InvalidVersion:
+                continue
+            if current.is_prerelease or not (version.is_prerelease or release.get("prerelease")):
+                candidates.append((version, release))
+        if not candidates:
+            raise ValueError("No matching releases")
+        newest, document = max(candidates, key=lambda item: item[0])
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"Update check failed: {type(exc).__name__}") from exc
     latest = str(document.get("tag_name", "")).lstrip("v")
@@ -52,7 +66,7 @@ def check_update(_: Auth) -> dict[str, object]:
         "configured": True,
         "current_version": __version__,
         "latest_version": latest,
-        "update_available": bool(latest and latest != __version__),
+        "update_available": newest > current,
         "release_name": document.get("name"),
         "published_at": document.get("published_at"),
     }

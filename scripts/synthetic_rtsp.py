@@ -8,6 +8,7 @@ import signal
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8554)
     parser.add_argument("--streams", type=int, default=9)
     parser.add_argument("--width", type=int, default=640)
@@ -23,6 +24,7 @@ def main() -> None:
         raise SystemExit("Install gir1.2-gst-rtsp-server-1.0 and python3-gi") from exc
     Gst.init(None)
     server = GstRtspServer.RTSPServer.new()
+    server.set_address(args.bind)
     server.set_service(str(args.port))
     mounts = server.get_mount_points()
     patterns = ["smpte", "ball", "snow", "zone-plate", "pinwheel", "spokes", "checkers-1", "circular", "blink"]
@@ -35,10 +37,11 @@ def main() -> None:
         )
         factory.set_shared(True)
         mounts.add_factory(f"/demo{index + 1}", factory)
-    server.attach(None)
+    if not server.attach(None):
+        raise SystemExit('Unable to bind synthetic RTSP server')
     loop = GLib.MainLoop()
     signal.signal(signal.SIGINT, lambda *_: loop.quit())
-    print(f"Serving {args.streams} streams at rtsp://127.0.0.1:{args.port}/demo1 ...")
+    print(f"Serving {args.streams} streams at rtsp://{args.bind}:{args.port}/demo1 ...")
     loop.run()
 
 

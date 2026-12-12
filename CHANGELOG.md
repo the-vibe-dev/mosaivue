@@ -2,6 +2,17 @@
 
 All notable changes follow a Keep a Changelog-style format. Version numbers use semantic versioning after the first stable release.
 
+## [0.2.0b1] - Unreleased
+
+- Added playback acceptance and rollback, coordinated rotation, playlist resume, X11 output settings and separate screen instances.
+- Added camera announcements, Media2 and PTZ controls, activity history, Home Assistant discovery and MQTT actions. Physical PTZ testing is pending.
+- Added encrypted appliance recovery, runtime constraints, installed package inventories, installer rollback tests and release provenance checks.
+- Added built-in H.264 live viewing, snapshot fallback, layout playlists, live status events, health history, local API documentation and templates through 16 cameras.
+- Added viewer and operator accounts and scoped, expiring integration keys.
+- Added migrations 0003 and 0004. The installation key now protects stored source URLs. Default exports omit source URLs. Use a passphrase-protected backup to move camera sources.
+- Preserved applied revisions through pruning, startup and restore. Fixed secondary profile retention, display editor startup timing, grid rounding and relative journal filters.
+- Added renderer readiness checks, ordered update selection and physical publication checks for Pi 3, Pi 4 and Ubuntu.
+
 ## [0.1.0b5] - 2026-11-13 - integrated-b4 follow-up candidate
 
 Built from the newly supplied integrated b4 archive. No database schema migration. Python/source version `0.1.0b5`, frontend `0.1.0-beta.5`, Debian `0.1.0~b5`. This candidate is unpublished and has not been installed on an appliance. Earlier review and physical evidence is retained locally under the Git-ignored `.private-reviews/` directory.

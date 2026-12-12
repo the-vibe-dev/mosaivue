@@ -30,6 +30,18 @@ REQUIRED = [
     "scripts/relocate_venv.py",
     "scripts/bullseye_wheel_plan.py",
     "installer/bullseye-wheels.json",
+    "installer/runtime-constraints.txt",
+    "systemd/mosaivue-automation.service",
+    "systemd/mosaivue-output@.service",
+    "scripts/qualify_release.py",
+    "src/mosaivue/services/live_worker.py",
+    "src/mosaivue/renderer/overlay_worker.py",
+    "src/mosaivue/static/assets/docs/swagger-ui-bundle.js",
+    "src/mosaivue/static/assets/docs/redoc.standalone.js",
+    "src/mosaivue/static/assets/live.js",
+    "src/mosaivue/static/assets/access.js",
+    "migrations/versions/0003_encrypt_streams.py",
+    "migrations/versions/0004_access.py",
     "uninstall.sh",
     "systemd/mosaivue-server.service",
     "systemd/mosaivue-renderer.service",
@@ -101,6 +113,8 @@ def main() -> int:
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
             for label, pattern in FORBIDDEN_SOURCE_PATTERNS.items():
+                if label == "TODO/FIXME marker" and path.parent == ROOT / "src/mosaivue/static/assets/docs":
+                    continue  # Upstream packaged documentation bundles.
                 for match in pattern.finditer(text):
                     # Test fixtures and documented redaction examples are allowed outside production source.
                     errors.append(f"{label}: {path.relative_to(ROOT)}:{text.count(chr(10), 0, match.start()) + 1}")
@@ -117,6 +131,12 @@ def main() -> int:
             if not (ROOT / "frontend" / "src" / "brand" / asset).is_file():
                 errors.append(f"missing brand asset {asset} referenced by {source.relative_to(ROOT)}")
 
+    if not args.frontend_only:
+        sys.path.insert(0, str(ROOT / "src"))
+        from mosaivue.api.app import create_app
+
+        if json.loads((ROOT / "docs/openapi.json").read_text()) != create_app().openapi():
+            errors.append("OpenAPI snapshot differs from the application schema")
     if errors:
         print("Release check failed:", file=sys.stderr)
         for error in errors:

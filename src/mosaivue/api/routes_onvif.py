@@ -4,12 +4,29 @@ from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 
 from ..schemas import CameraOut
-from ..schemas_onvif import OnvifConnection, OnvifImport, OnvifProfiles
+from ..schemas_onvif import OnvifConnection, OnvifImport, OnvifProfiles, PtzRequest
+from ..services.camera_announcements import listen
 from ..services.cameras import CameraService
-from ..services.onvif import OnvifError, camera_payload, inspect_profiles
+from ..services.onvif import OnvifError, camera_payload, inspect_profiles, ptz
 from .dependencies import CSRF, DB, Admin, get_cipher
 
 router = APIRouter(prefix="/onvif", tags=["ONVIF onboarding"])
+
+
+@router.post("/announcements")
+def announcements(_: CSRF, _admin: Admin) -> list[str]:
+    try:
+        return listen()
+    except OSError as exc:
+        raise HTTPException(503, "Multicast listening unavailable. Enter the device URL manually.") from exc
+
+
+@router.post("/ptz")
+async def control(payload: PtzRequest, _: CSRF, _admin: Admin) -> dict:
+    try:
+        return await ptz(payload)
+    except OnvifError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.post("/profiles", response_model=OnvifProfiles)
@@ -37,5 +54,5 @@ async def import_onvif(
         detail = str(exc) if isinstance(exc, OnvifError) else "The camera returned incompatible stream profiles or credentials"
         raise HTTPException(status_code=422, detail=detail) from exc
     db.commit()
-    await request.app.state.events.publish("camera.changed", result.model_dump(mode="json"))
+    await request.app.state.events.publish("camera.changed", {"id": result.id})
     return result

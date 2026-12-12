@@ -14,6 +14,12 @@ router = APIRouter(prefix="/logs", tags=["logs"])
 _SAFE_SINCE = re.compile(r"^(?:\d+[smhdw]|today|yesterday|\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?)$")
 
 
+def journal_since(value: str) -> str:
+    if not _SAFE_SINCE.fullmatch(value):
+        value = "1h"
+    return f"-{value}" if re.fullmatch(r"\d+[smhdw]", value) else value
+
+
 @router.get("")
 def logs(
     _: Auth,
@@ -22,8 +28,7 @@ def logs(
     renderer: bool = False,
     limit: int = Query(default=500, ge=1, le=5000),
 ) -> dict[str, object]:
-    if not _SAFE_SINCE.match(since):
-        since = "1h"
+    since = journal_since(since)
     units = ["mosaivue-renderer.service"] if renderer else ["mosaivue-server.service", "mosaivue-renderer.service"]
     command = ["journalctl", "--no-pager", "--since", since, "-n", str(limit), "-o", "json"]
     for unit in units:

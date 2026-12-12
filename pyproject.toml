@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mosaivue"
-version = "0.1.0b5"
+version = "0.2.0b1"
 description = "Local-first camera wall appliance for Raspberry Pi and Linux"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,6 +21,8 @@ classifiers = [
   "Topic :: Multimedia :: Video :: Display",
 ]
 dependencies = [
+  "packaging>=24",
+  "paho-mqtt==2.1.0",
   "fastapi>=0.115,<1",
   "uvicorn>=0.32,<1",
   "sqlalchemy==2.0.38",
@@ -56,6 +58,7 @@ Issues = "https://github.com/the-vibe-dev/mosaivue/issues"
 
 [project.scripts]
 mosaivue = "mosaivue.cli:app"
+mosaivue-automation = "mosaivue.automation:main"
 mosaivue-server = "mosaivue.api.app:main"
 mosaivue-renderer = "mosaivue.renderer.daemon:main"
 

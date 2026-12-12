@@ -11,6 +11,9 @@ NON_INTERACTIVE=0
 BIND_ADDRESS=0.0.0.0
 SKIP_PACKAGES=0
 ROTATION_NORMALIZE=auto
+RENDERER_BACKEND=
+DECODER_MODE=
+OUTPUT_FPS=
 PYTHON_BIN="${MOSAIVUE_PYTHON:-python3}"
 
 usage() {
@@ -22,7 +25,14 @@ Usage: sudo ./installer/install-local.sh [options]
   --prefix PATH           release root (default /opt/mosaivue)
   --bind ADDRESS          web bind address (default 0.0.0.0, explicit LAN mode)
   --skip-packages         do not run apt
+  --renderer VALUE        auto, gstreamer, or omxplayer (preserve saved setting by default)
+  --decoder-mode VALUE    auto, hardware, or software for GStreamer
+  --output-fps VALUE      GStreamer wall frame rate from 1 to 60
   --rotation-normalize VALUE  auto, off, or even WIDTHxHEIGHT (default auto)
+
+  OMXPlayer is recommended on Pi 3/4 with 32-bit Bullseye and working legacy
+  graphics. OMXPlayer on Pi 4 requires firmware KMS (FKMS). Use GStreamer
+  with full KMS.
 USAGE
 }
 while (($#)); do
@@ -33,6 +43,9 @@ while (($#)); do
     --prefix) PREFIX="${2:?missing prefix}"; shift ;;
     --bind) BIND_ADDRESS="${2:?missing bind address}"; shift ;;
     --skip-packages) SKIP_PACKAGES=1 ;;
+    --renderer) RENDERER_BACKEND="${2:?missing renderer}"; shift ;;
+    --decoder-mode) DECODER_MODE="${2:?missing decoder mode}"; shift ;;
+    --output-fps) OUTPUT_FPS="${2:?missing output FPS}"; shift ;;
     --rotation-normalize) ROTATION_NORMALIZE="${2:?missing rotation target}"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) cw_die "Unknown option: $1" ;;
@@ -48,6 +61,15 @@ cw_assert_config_entries /etc/mosaivue
 umask 027
 cw_detect_platform
 cw_validate_os
+case "$RENDERER_BACKEND" in
+  ""|auto|gstreamer|omxplayer) ;;
+  *) cw_die "--renderer requires auto, gstreamer, or omxplayer" ;;
+esac
+case "$DECODER_MODE" in
+  ""|auto|hardware|software) ;;
+  *) cw_die "--decoder-mode requires auto, hardware, or software" ;;
+esac
+[[ -z "$OUTPUT_FPS" || "$OUTPUT_FPS" =~ ^([1-9]|[1-5][0-9]|60)$ ]] || cw_die "--output-fps requires an integer from 1 to 60"
 case "$ROTATION_NORMALIZE" in
   auto|off) ;;
   *) cw_valid_rotation_size "$ROTATION_NORMALIZE" || cw_die "--rotation-normalize requires auto, off, or even WIDTHxHEIGHT within 160x90–1920x1080" ;;
@@ -98,7 +120,7 @@ restore_failed_install() {
           rm -f "/etc/mosaivue/$item"
         fi
       done
-      for item in renderer-backend.json capabilities.json decoder-policy.json; do
+      for item in renderer-backend.json capabilities.json decoder-policy.json playlist-cursor.json; do
         if [[ -f "$BACKUP_DIR/$item" ]]; then
           cp -a "$BACKUP_DIR/$item" "/var/lib/mosaivue/$item"
         else
@@ -106,6 +128,8 @@ restore_failed_install() {
         fi
       done
       for entry in \
+        /etc/systemd/system/mosaivue-output@.service:output.service \
+        /etc/systemd/system/mosaivue-automation.service:automation.service \
         /etc/systemd/system/mosaivue-server.service:server.service \
         /etc/systemd/system/mosaivue-renderer.service:renderer.service \
         /etc/systemd/system/mosaivue.target:target \
@@ -141,6 +165,15 @@ fi
 
 cw_log "Installing Mosaivue $VERSION on $CW_OS_NAME ($CW_ARCH, kernel $CW_KERNEL)"
 [[ -n "$CW_PI_MODEL" ]] && cw_log "Detected hardware: $CW_PI_MODEL"
+case "$CW_PI_MODEL" in
+  "Raspberry Pi 3 "*|"Raspberry Pi 4 "*)
+    if [[ "$CW_ARCH" == armhf && "$CW_OS_VERSION" == 11 ]]; then
+      cw_log "OMXPlayer is recommended when installed and using legacy graphics. OMXPlayer on Pi 4 requires firmware KMS (FKMS)."
+    else
+      cw_log "Use GStreamer with full KMS. OMXPlayer is recommended for a working 32-bit Bullseye legacy graphics installation."
+    fi
+    ;;
+esac
 [[ -n "$CW_DRM_CONNECTORS" ]] && cw_log "DRM connectors: $CW_DRM_CONNECTORS"
 
 if [[ "$SKIP_PACKAGES" -eq 0 ]]; then
@@ -152,7 +185,7 @@ if [[ "$SKIP_PACKAGES" -eq 0 ]]; then
     gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
     gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
     gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
-    gstreamer1.0-gl gstreamer1.0-x gstreamer1.0-alsa ffmpeg libdrm2 libgl1 \
+    gstreamer1.0-gl gstreamer1.0-x gstreamer1.0-alsa python3-pil fonts-dejavu-core x11-xserver-utils ffmpeg libdrm2 libgl1 \
     build-essential pkg-config libffi-dev libssl-dev rustc cargo curl ca-certificates jq sqlite3 rsync
 fi
 
@@ -231,10 +264,12 @@ if [[ "$CW_ARCH" == armhf && "$CW_OS_VERSION" == 11 ]]; then
   done <<<"$BULLSEYE_WHEEL_PLAN"
 fi
 if [[ "$DEV" -eq 1 ]]; then
-  "$RELEASE_DIR.new/.venv/bin/pip" install -e "$RELEASE_DIR.new"
+  "$RELEASE_DIR.new/.venv/bin/pip" install -c "$RELEASE_DIR.new/installer/runtime-constraints.txt" -e "$RELEASE_DIR.new"
 else
-  "$RELEASE_DIR.new/.venv/bin/pip" install "$RELEASE_DIR.new"
+  "$RELEASE_DIR.new/.venv/bin/pip" install -c "$RELEASE_DIR.new/installer/runtime-constraints.txt" "$RELEASE_DIR.new"
 fi
+"$RELEASE_DIR.new/.venv/bin/python" -m pip freeze --local >"$RELEASE_DIR.new/runtime-installed.txt"
+dpkg-query -W -f='${Package}=${Version}\n' 'gstreamer1.0-*' 'libgstreamer*' 'python3-gi*' 'ffmpeg' >"$RELEASE_DIR.new/media-installed.txt" || true
 # Verify the cryptography native extension and an authenticated round trip
 # before stopping a running wall for database migration.
 "$RELEASE_DIR.new/.venv/bin/python" - <<'PY'
@@ -280,11 +315,13 @@ fi
 for item in config.json master.key setup-token install-prefix python-bin; do
   [[ ! -f "/etc/mosaivue/$item" ]] || cp -a "/etc/mosaivue/$item" "$BACKUP_DIR/$item"
 done
-for item in renderer-backend.json capabilities.json decoder-policy.json; do
+for item in renderer-backend.json capabilities.json decoder-policy.json playlist-cursor.json; do
   [[ ! -f "/var/lib/mosaivue/$item" ]] || cp -a "/var/lib/mosaivue/$item" "$BACKUP_DIR/$item"
 done
 for entry in \
-  /etc/systemd/system/mosaivue-server.service:server.service \
+  /etc/systemd/system/mosaivue-output@.service:output.service \
+        /etc/systemd/system/mosaivue-automation.service:automation.service \
+        /etc/systemd/system/mosaivue-server.service:server.service \
   /etc/systemd/system/mosaivue-renderer.service:renderer.service \
   /etc/systemd/system/mosaivue.target:target \
   /etc/systemd/system/mosaivue-renderer.service.d/rockchip-devices.conf:rockchip-devices.conf \
@@ -294,6 +331,7 @@ for entry in \
   path="${entry%%:*}"; name="${entry##*:}"
   [[ ! -f "$path" ]] || cp -a "$path" "$BACKUP_DIR/$name"
 done
+(cd "$BACKUP_DIR" && sha256sum -- * > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS)
 cw_log "Saved pre-install snapshot at $BACKUP_DIR"
 STATE_CHANGES_STARTED=1
 
@@ -347,6 +385,22 @@ chmod 0640 /etc/mosaivue/master.key /etc/mosaivue/setup-token 2>/dev/null || tru
 # installer metadata remain protected from the service account.
 chmod 0660 /etc/mosaivue/setup-token 2>/dev/null || true
 
+if [[ -n "$RENDERER_BACKEND$DECODER_MODE$OUTPUT_FPS" ]]; then
+  runuser -u mosaivue -- "$RELEASE_DIR.new/.venv/bin/python" - \
+    "$RENDERER_BACKEND" "$DECODER_MODE" "$OUTPUT_FPS" <<'PY'
+import sys
+
+from mosaivue.services.renderer_config import select_renderer_preferences
+
+backend, decoder_mode, output_fps = sys.argv[1:]
+select_renderer_preferences(
+    backend=backend or None,
+    decoder_mode=decoder_mode or None,
+    output_fps=int(output_fps) if output_fps else None,
+)
+PY
+fi
+
 cw_log "Probing installed video decoders as the Mosaivue service account"
 if ! (cd "$RELEASE_DIR.new" && runuser -u mosaivue -- ./.venv/bin/python -) <<'PY'
 from mosaivue.services.decoder_policy import write_decoder_policy
@@ -377,7 +431,9 @@ ln -sfn "$PREFIX/current/.venv/bin/mosaivue" /usr/local/bin/mosaivue
 sed "s|/opt/mosaivue|$PREFIX|g" "$PREFIX/current/systemd/mosaivue-server.service" >/etc/systemd/system/mosaivue-server.service
 sed "s|/opt/mosaivue|$PREFIX|g" "$PREFIX/current/systemd/mosaivue-renderer.service" >/etc/systemd/system/mosaivue-renderer.service
 install -m 0644 "$PREFIX/current/systemd/mosaivue.target" /etc/systemd/system/mosaivue.target
-chmod 0644 /etc/systemd/system/mosaivue-server.service /etc/systemd/system/mosaivue-renderer.service
+sed "s|/opt/mosaivue|$PREFIX|g" "$PREFIX/current/systemd/mosaivue-automation.service" >/etc/systemd/system/mosaivue-automation.service
+sed "s|/opt/mosaivue|$PREFIX|g" "$PREFIX/current/systemd/mosaivue-output@.service" >/etc/systemd/system/mosaivue-output@.service
+chmod 0644 /etc/systemd/system/mosaivue-output@.service /etc/systemd/system/mosaivue-automation.service /etc/systemd/system/mosaivue-server.service /etc/systemd/system/mosaivue-renderer.service
 if [[ -e /dev/mpp_service ]]; then
   install -d -m 0755 /etc/systemd/system/mosaivue-renderer.service.d
   install -m 0644 "$PREFIX/current/systemd/mosaivue-rockchip-devices.conf" \
@@ -444,6 +500,9 @@ if [[ "$NO_START" -eq 0 ]]; then
   done
   [[ "$HEALTH_READY" -eq 1 ]] || cw_die "Web service did not pass /healthz; inspect journalctl -u mosaivue-server"
   systemctl is-active --quiet mosaivue-renderer.service || cw_die "Renderer service is not active"
+  cw_log "Waiting for renderer readiness"
+  curl -fsS --noproxy '*' --max-time 6 --retry 30 --retry-delay 2 --retry-max-time 120 \
+    "http://$HEALTH_HOST:$HEALTH_PORT/readyz" >/dev/null || cw_die "Renderer failed readiness checks"
 else
   systemctl enable mosaivue-renderer.service mosaivue-server.service
 fi

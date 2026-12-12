@@ -5,7 +5,7 @@ import signal
 import subprocess
 from typing import Any
 
-from ..config import RENDERER_BACKENDS, load_settings, save_renderer_backend
+from ..config import RENDERER_BACKENDS, load_settings, save_renderer_preferences
 from ..renderer.factory import available_backends
 
 
@@ -19,17 +19,28 @@ def renderer_options() -> list[dict[str, Any]]:
 
 
 def renderer_config() -> dict[str, Any]:
-    return {"selected": load_settings().renderer_backend, "options": renderer_options()}
+    settings = load_settings()
+    return {
+        "selected": settings.renderer_backend, "options": renderer_options(),
+        "decoder_mode": settings.decoder_mode, "output_fps": settings.output_fps,
+    }
 
 
-def select_renderer_backend(backend: str) -> bool:
-    if backend not in RENDERER_BACKENDS:
-        raise ValueError("Unsupported renderer backend")
-    option = next((item for item in renderer_options() if item["name"] == backend), None)
-    if option is None or not option["available"]:
-        raise ValueError(f"Renderer backend {backend} is unavailable on this device")
-    changed = load_settings().renderer_backend != backend
-    save_renderer_backend(backend)
+def select_renderer_preferences(
+    *, backend: str | None = None, decoder_mode: str | None = None, output_fps: int | None = None,
+) -> bool:
+    if backend is not None:
+        if backend not in RENDERER_BACKENDS:
+            raise ValueError("Unsupported renderer backend")
+        option = next((item for item in renderer_options() if item["name"] == backend), None)
+        if option is None or not option["available"]:
+            raise ValueError(f"Renderer backend {backend} is unavailable on this device")
+    before = load_settings()
+    save_renderer_preferences(backend=backend, decoder_mode=decoder_mode, output_fps=output_fps)
+    changed = any(
+        value is not None and value != getattr(before, key)
+        for key, value in {"renderer_backend": backend, "decoder_mode": decoder_mode, "output_fps": output_fps}.items()
+    )
     return changed
 
 

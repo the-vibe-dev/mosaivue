@@ -39,3 +39,20 @@ For H.264 and H.265 where supported, test 4, 6, and 9 sources at 360p, 720p, and
 ## Acceptance evidence
 
 Capture logs, metrics, exact versions, monitor mode, first-frame and switch timings, restart counts, and a video or screen capture proving unaffected slots remain live during one-slot changes.
+
+## Publication gate
+
+A tag build requires a complete 24-hour observation on each of Pi 3 with OMXPlayer, Pi 4 with the selected supported backend, and Ubuntu with GStreamer. ROCK Pi and Pi 5 results are useful extra coverage. They cannot replace any of these three results.
+
+1. Commit the candidate, including its version and rebuilt assets. Run `python scripts/qualify_release.py --identity` on the clean checkout. This fingerprint covers the tracked tree except the qualification directory.
+2. Install that candidate on each device. Confirm clean installation, upgrade, rollback, reboot, HDMI picture, rotation, interrupted-source recovery and browser viewing under load. Reinstall the candidate after any rollback.
+3. Every minute, run `python3 scripts/overnight-sample.py --source-id "$SOURCE" --run-id "$RUN" --output "$PRIVATE_LOG"` on the appliance. Use the fingerprint from step 1 and a fresh log and run ID per device. Allow more than 24 hours between first and last samples.
+4. Run `python scripts/analyze-soak.py "$PRIVATE_LOG" --expected-streams 7 > "$PRIVATE_REPORT"` using the actual expected tile count. Keep the detailed report and logs private. Investigate any gap or issue before repeating a run.
+5. Only after personally verifying all manual checks, record the summary with the command below. Repeat with pi4 and ubuntu. Verify the three summaries with `python scripts/qualify_release.py` and commit the versioned qualification directory. Changes outside that directory require new evidence.
+
+```bash
+python scripts/qualify_release.py --record pi3 --report "$PRIVATE_REPORT" \
+  --confirmed clean-install upgrade rollback reboot hdmi rotation source-recovery live-view
+```
+
+The summaries are operator attestations. Sampled playback status alone cannot establish physical picture quality or confirm that an OMXPlayer feed is advancing.

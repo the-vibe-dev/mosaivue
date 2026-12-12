@@ -8,7 +8,7 @@ Mosaivue is a local-first camera-monitor appliance for Raspberry Pi and Linux. I
 
 Mosaivue is designed for Raspberry Pi OS Lite and does not require a desktop session. The control plane, camera credentials, layouts, health data, and previews stay on the appliance. There is no required cloud account, analytics service, or telemetry.
 
-> **Candidate source: 0.1.0b5.** This update adds guarded layout editing and activation, display-profile assignment/editing, reliable decoder-preference persistence, and observation analysis. See the [changelog](CHANGELOG.md), [build verification](BUILD-VERIFICATION.md), and [installation guide](docs/install.md). The earlier b4 appliance observations do not qualify the changed b5 runtime.
+> **Development build 0.2.0b1 is unreleased.** It includes new database migrations. Read the [migration and backup notes](docs/live-and-automation.md) before testing. Physical qualification remains pending.
 
 > **Published baseline (0.1.0b2):** v0.1.0b2 is the first public beta. In a 23-hour sample window, the tested Pi 3B+, ROCK Pi 4B+, and Ubuntu GPU walls each kept seven of seven tiles LIVE with one renderer process and advancing rotation. The ROCK Pi's installer-managed 640×360 normalization kept its two 16:9 rotating feeds on matching caps through more than 5,500 cuts; one fixed tile recovered from a cold-start retry. These are site results, not stream-count guarantees. Other camera aspect ratios and Raspberry Pi 4/5 physical output remain unqualified. See [beta notes](docs/beta-release.md).
 
@@ -19,12 +19,12 @@ Mosaivue is a work-in-progress open-source project. TideCore is not currently se
 | Track | Status | Documentation |
 | --- | --- | --- |
 | v0.1.0b2 | Released public beta | [Versioned README](https://github.com/the-vibe-dev/mosaivue/blob/v0.1.0b2/README.md) and the pinned archive install below. |
-| main / 0.1.0b5 | Development candidate | This README and BUILD-VERIFICATION.md describe candidate behavior; this is not a published b5 release. |
+| main / 0.2.0b1 | Development build | [Changelog](CHANGELOG.md) and [hardware checks](docs/hardware-test-plan.md) |
 
-## Features in the b5 development candidate
+## Features in the development build
 
-- Persistent camera registry with stable multiple RTSP profiles per camera, plus ONVIF Media1 profile import from a known device-service endpoint
-- Camera passwords encrypted at rest with AES-256-GCM and omitted from camera API responses. Usernames remain available to authenticated administrators; sanitized exports omit username/password fields. Opaque secrets inside stream URLs are a separate unresolved boundary. The legacy OMXPlayer backend passes a resolved stream URL to its local player process; see [security boundaries](docs/security.md).
+- Persistent camera registry with stable multiple RTSP profiles per camera, plus ONVIF Media1 and Media2 onboarding and passive camera announcements
+- Camera passwords encrypted at rest with AES-256-GCM and omitted from camera API responses. Usernames remain available to authenticated administrators; sanitized exports omit username/password fields. The development build encrypts source URLs at rest and omits them from sanitized exports. Administrators can see full URLs. The legacy OMXPlayer backend passes a resolved stream URL to its local player process; see [security boundaries](docs/security.md).
 - Reusable layouts stored in normalized coordinates, with optional pixel overrides
 - Drag, resize, multi-select, align, distribute, duplicate, lock, undo, redo, copy, paste, grid snap, and exact geometry in the browser editor
 - Fixed, manual/selectable, empty, and independently rotating slots
@@ -45,11 +45,19 @@ Mosaivue is a work-in-progress open-source project. TideCore is not currently se
 - Unit, integration, API, renderer-contract, migration, backup, and frontend tests
 - Typed appliance settings, bounded/coalesced preview and probe work, short internal JPEG caching, and an explicit backend capability matrix
 
+### Unreleased features
+
+The development tree adds built-in H.264 browser viewing with snapshot fallback, whole-wall playlists, local account roles and expiring automation keys. See [live view and automation](docs/live-and-automation.md) for setup and limitations. Keep a credential-inclusive backup before upgrading. New database migrations require the installation key.
+
 Browse the [documentation index](docs/index.md) for installation, camera setup, layouts, rendering, security, and beta qualification.
 
 ## Screenshots
 
-These three images match the files in the released **v0.1.0b2** source tag, verified by byte comparison on November 14, 2026. They illustrate b2 and were not regenerated as b5 browser evidence.
+These screenshots show 0.2.0b1 with demo camera records, an in-memory display backend and synthetic H.264 feeds in Chromium.
+
+### Browser live view
+
+![Four synthetic RTSP feeds playing on the browser wall](docs/images/browser-live.png)
 
 ### Appliance dashboard
 
@@ -63,7 +71,7 @@ These three images match the files in the released **v0.1.0b2** source tag, veri
 
 ![Mosaivue phone remote for changing layouts and focusing a camera](docs/images/remote-mobile.png)
 
-Screenshot labels: **released v0.1.0b2**, not b5 screenshots. Regenerate and label the exact source version before using new images as release evidence.
+See [automation setup](docs/automation.md), [appliance recovery](docs/appliance-recovery.md) and [output options](docs/renderer.md) for the new features.
 
 Regenerate these from a demo or test appliance with:
 
@@ -79,7 +87,8 @@ MOSAIVUE_SCREENSHOT_URL=http://127.0.0.1:8080 \
 | Platform | Intended support | Notes |
 |---|---|---|
 | Raspberry Pi 5, 64-bit Raspberry Pi OS Lite | Primary | DRM/KMS or GL/Wayland sink selected from detected capabilities |
-| Raspberry Pi 4, 64-bit Raspberry Pi OS Lite | Primary | Prefer H.264 substreams where that best matches available decode support |
+| Raspberry Pi 4, 64-bit Raspberry Pi OS Lite with full KMS | GStreamer test target | Verify hardware decoding with live feeds and rotation before switching a working wall |
+| Raspberry Pi 4 with Bullseye 32-bit, firmware KMS, and OMXPlayer | Tested with live feeds | Seven tiles came up at 1920×1080 with hardware playback after installation |
 | Raspberry Pi 3B+ with Bullseye 32-bit and OMXPlayer | Tested beta path | One site ran seven live feeds at 1920×1080 for over 12 days; other camera mixes need measurement |
 | ROCK Pi 4B+ | Tested beta path | Debian 12 arm64, Rockchip MPP, `kmssink`: one seven-tile 1920×1080 wall completed a 23-hour sampled run with a 16:9 rotating pair; other camera mixes need qualification |
 | Debian/Ubuntu ARM64 | Supported | Hardware decode depends on board and installed GStreamer plugins |
@@ -102,11 +111,11 @@ sudo bash installer/install-local.sh
 
 These fixed URLs install b2, even when `main` changes. The published checksum detects a mismatched download; it is not a separate signing or trust authority. Read the scripts before running them with `sudo`. The automatic installer supports Debian and Raspberry Pi OS 12+, Ubuntu 24.04+, and legacy 32-bit Raspberry Pi OS 11 with an existing OMXPlayer installation. It needs `sudo`, internet access for packages, and a systemd host. See [installation requirements and rollback](docs/install.md).
 
-To evaluate the **0.1.0b5 development candidate** from a separately obtained b5 source archive:
+To evaluate the **0.2.0b1 development candidate** from a locally built source archive
 
 ```bash
-tar -xzf mosaivue-0.1.0b5-source.tar.gz
-cd mosaivue-0.1.0b5
+tar -xzf mosaivue-0.2.0b1-source.tar.gz
+cd mosaivue-0.2.0b1
 sudo bash installer/install-local.sh
 ```
 
@@ -233,7 +242,7 @@ GObject introspection and GStreamer are installed through the operating system. 
 
 ## Hardware qualification
 
-The project includes a synthetic compositor benchmark and a [hardware test plan](docs/hardware-test-plan.md). A Pi 3B+ OMXPlayer wall and a ROCK Pi 4B+ GStreamer/KMS wall have site-specific results. The automated build environment has no physical display. Raspberry Pi 4 and Pi 5 still need measured output and decode results before hardware claims.
+The project includes a synthetic compositor benchmark and a [hardware test plan](docs/hardware-test-plan.md). The Pi 3B+ and Pi 4 OMXPlayer walls and the ROCK Pi 4B+ GStreamer/KMS wall have site-specific results. Raspberry Pi 4 with 64-bit Raspberry Pi OS and Pi 5 still need measured output and decode results.
 
 ## Security and privacy
 

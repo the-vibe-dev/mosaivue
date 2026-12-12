@@ -1,6 +1,6 @@
 # Security design and boundaries
 
-This describes the **0.1.0b4 review candidate**. Software regression tests cover the stated corrections; they do not constitute a complete penetration test or new hardware qualification.
+This describes the unreleased development tree. Physical qualification is tracked separately.
 
 ## Authentication
 
@@ -8,7 +8,7 @@ Initial setup requires a locally generated one-time token. Setup is serialized s
 
 Changing a password revokes other sessions while preserving the current session. Server-Sent Events authenticate at connection time and recheck the session before subsequent events/heartbeats, so expired, revoked or disabled accounts stop receiving updates. Mutation events are published after the database commit.
 
-Full account management, viewer/operator roles and scoped revocable integration credentials remain roadmap work. The presence of an admin flag and an audit model does not provide those product workflows.
+Admins manage accounts and keys from Access. Viewers can watch all enabled cameras. Operators also control playback. Integration keys expire and can be revoked independently. They are separate from browser sessions. See the [API guide](api.md).
 
 ## Credential storage and URL secrets
 
@@ -16,7 +16,7 @@ Camera usernames/passwords are separated from RTSP userinfo. Passwords are encry
 
 Saved camera passwords are not returned by camera API responses. The saved username remains available to authenticated administrators; default exports omit it with the password.
 
-**P1 remaining gap: complete stream-URI confidentiality.** Vendor bearer tokens embedded in opaque URL paths or query parameters remain in the stored URI and can appear in camera API output or configuration exports. Encrypting a camera password does not encrypt those URI components. Named sensitive query parameters are redacted in diagnostics, but arbitrary vendor path tokens cannot be identified reliably. Full-URI encryption or explicit modeling of every credential-bearing component remains required before promising protection of all stream secrets. Treat tokenized URLs and exports containing them as credentials.
+Migration 0003 encrypts stream URLs with the installation key and binds each value to its profile ID. The administrator camera editor still receives full URLs. Default exports use a placeholder. Protect legacy exports, SQLite journals and older installation snapshots, which can contain plaintext source URLs. Keep a matching copy of the installation key with a protected database backup.
 
 The legacy OMXPlayer backend and FFmpeg thumbnail fallback pass the resolved stream URL as a process argument. Local process-inspection access may expose credentials. GStreamer holds the resolved URL in memory. Root and the dedicated service account can access sensitive runtime state and the master key; encryption at rest does not remove those exposures.
 
@@ -24,13 +24,13 @@ The legacy OMXPlayer backend and FFmpeg thumbnail fallback pass the resolved str
 
 | Artifact | Scope |
 |---|---|
-| Default export / sanitized ZIP | Camera metadata and URLs, profiles, layouts/revisions, rotation groups, display profiles, schedules and database settings; camera username/password fields omitted. Opaque URI tokens may remain. |
-| Credential-inclusive `.cwbackup` | The same configuration plus camera credentials, encrypted with an AES-GCM key derived from a passphrase using scrypt. |
+| Default export / sanitized ZIP | Metadata, profiles, layout history, rotation groups, display profiles, playlists, schedules and database settings. Stream sources and usernames/passwords are omitted. |
+| Credential-inclusive `.cwbackup` | Configuration with source URLs and camera credentials, encrypted using AES-GCM and a passphrase-derived key. |
 | Protected appliance snapshot | A separately retained database/key/configuration/systemd/CA-file snapshot for installation recovery. This is not produced by the configuration-backup API. |
 
-Configuration backups do not include web users/sessions, `/etc/mosaivue/config.json`, renderer-backend overrides, custom CA files, operating-system packages or arbitrary service customizations. Retain those separately when preparing appliance recovery.
+Configuration backups omit integration keys, web users and sessions, `/etc/mosaivue/config.json`, renderer-backend overrides, custom CA files, operating-system packages or arbitrary service customizations. Retain those separately when preparing appliance recovery.
 
-Restore validates nested configuration and references before replacing data and rolls back failed imports. A sanitized merge preserves matching local credentials; a sanitized replacement cannot recover omitted passwords. Uploaded archives are bounded to 100 MiB, and the expanded configuration member is bounded to 32 MiB. Unexpected SQL/library exceptions are not echoed to the browser; safe validation messages omit secret input values.
+Restore validates nested configuration and references before replacing data and rolls back failed imports. A sanitized merge preserves matching local credentials; a sanitized replacement disables cameras until their sources are supplied and they are re-enabled. Uploaded archives are bounded to 100 MiB, and the expanded configuration member is bounded to 32 MiB. Unexpected SQL/library exceptions are not echoed to the browser; safe validation messages omit secret input values.
 
 API restore commits configuration before requesting renderer reapplication. It reports a warning if the configuration is saved but the wall cannot be applied. CLI import/restore requires an explicit layout application or renderer restart afterward. See the [installation guide](install.md).
 
@@ -38,7 +38,7 @@ API restore commits configuration before requesting renderer reapplication. It r
 
 Manual camera streams accept RTSP/RTSPS URLs with valid hosts/ports. Probe and preview endpoints require authentication and operate on saved cameras. Disabling `web_preview_enabled` prevents preview capture.
 
-ONVIF onboarding accepts an explicit HTTP(S) device-service URL and requires administrator authentication plus CSRF. Inspection/import use Media1 service calls with bounded XML, profiles, response sizes and timeouts. Advertised service/stream hosts must match the supplied device host; redirects, HTTPS service downgrades and forwarding credentials to a different host are rejected. Hostname/IP aliases may require manual RTSP setup. WS-Discovery, Media2 and PTZ are not implemented.
+ONVIF onboarding accepts an explicit HTTP(S) device-service URL and requires administrator authentication plus CSRF. Inspection and import use Media1 or Media2 service calls with bounded XML, profiles, response sizes and timeouts. Advertised service/stream hosts must match the supplied device host; redirects, HTTPS service downgrades and forwarding credentials to a different host are rejected. Hostname/IP aliases may require manual RTSP setup. Discovery listens for startup announcements. Experimental PTZ commands use the same device service restrictions.
 
 The appliance can contact devices on its camera LAN. Restrict camera and ONVIF destination configuration to trusted administrators. Camera firmware, RTSP behavior and distribution multimedia libraries remain external dependencies.
 
@@ -64,4 +64,4 @@ Structured logs redact URL userinfo and named sensitive query values. Support bu
 
 Known settings now have typed, backwards-compatible validation; invalid values receive field-specific errors without echoing their contents. Atomic settings/renderer-selection writes preserve permitted owner/group access. The API bounds preview/probe decoding per process and checks authentication, camera state and preview policy before using its short image cache. These controls do not limit custom multiple-process deployments or the number of identical waiting HTTP clients.
 
-A complete audit-log workflow, account roles, scoped integration tokens and full stream-URI encryption remain outstanding. Continue updating camera firmware, multimedia libraries and decoder drivers. [Build verification](../BUILD-VERIFICATION.md) and the [roadmap](../ROADMAP.md) distinguish completed work from remaining items.
+The bounded activity log records successful changes by route template and account ID when available, plus camera interruption and recovery events. This operational history omits submitted bodies and does not attempt forensic auditing. Continue updating camera firmware, multimedia libraries and decoder drivers.

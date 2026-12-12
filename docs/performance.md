@@ -4,17 +4,19 @@ Mosaivue has no universal camera-count guarantee. Decoder availability and load 
 
 ## GStreamer compositor frame rate
 
-`MOSAIVUE_OUTPUT_FPS` configures GStreamer's compositor output caps:
+Set **GStreamer wall FPS** in first-run setup or **Renderer & performance**.
+The installer accepts the same value through `--output-fps`.
 
 | Value | Behavior |
 |---|---|
-| Unset | Retain the existing **5 FPS** default. |
+| Unset | Use the **5 FPS** default. |
 | Integer **1–60** | Request that compositor output rate. |
 | Other value | Reject it with a configuration error. |
 
 This is distinct from camera capture FPS, source bitrate and the HDMI monitor's refresh rate. Selecting 30 FPS is a request, not evidence that a particular Pi/GPU can sustain 30 decoded/composed frames per second. OMXPlayer output is not controlled by this GStreamer setting.
 
-For a systemd-managed appliance, open a renderer override:
+For a temporary systemd-managed test, `MOSAIVUE_OUTPUT_FPS` overrides the
+saved wall frame rate. Open a renderer override:
 
 ```bash
 sudo systemctl edit mosaivue-renderer.service
@@ -35,7 +37,10 @@ sudo systemctl restart mosaivue-renderer.service
 sudo -u mosaivue mosaivue renderer status --json
 ```
 
-Inspect the GStreamer status `output.fps` and measure real playback/resource behavior. The example is a way to test a value, not a recommended rate for every platform. Removing this environment assignment restores the 5 FPS default. Preserve custom service overrides separately when backing up the appliance.
+Inspect GStreamer status `output.fps` and measure actual playback and resource
+use. Remove the environment assignment when the test is complete to resume
+using the saved value. Preserve custom service overrides separately when
+backing up the appliance.
 
 ## Source profiles and resource use
 

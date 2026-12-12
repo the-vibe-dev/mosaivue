@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import tempfile
+import threading
 import warnings
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any
 from .constants import CONFIG_DIR, DATA_DIR, DEFAULT_API_PORT, DEFAULT_BIND
 
 RENDERER_BACKENDS = {"auto", "gstreamer", "omxplayer"}
+DECODER_MODES = {"auto", "hardware", "software"}
 _BOOLEAN_FIELDS = {
     "web_preview_enabled", "update_checks_enabled", "secure_cookies",
     "allow_test_backend", "schedule_enabled",
@@ -21,6 +23,7 @@ _BOOLEAN_FIELDS = {
 _INTEGER_LIMITS = {
     "port": (1, 65535), "session_hours": (1, 8760),
     "preview_concurrency": (1, 4), "preview_cache_ttl_seconds": (0, 30),
+    "output_fps": (1, 60),
 }
 _OPTIONAL_TEXT_FIELDS = {"rtsp_tls_ca_file", "output_name", "output_mode", "startup_layout_id"}
 _HOSTNAME = re.compile(r"(?=.{1,253}\.?$)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.?$")
@@ -80,6 +83,10 @@ def _normalize_setting(name: str, value: Any) -> Any:
     elif name == "renderer_sink":
         if not _ELEMENT_NAME.fullmatch(value):
             raise SettingsError("renderer_sink must be auto or a GStreamer element name")
+    elif name == "decoder_mode":
+        value = value.casefold()
+        if value not in DECODER_MODES:
+            raise SettingsError("decoder_mode must be auto, hardware, or software")
     elif name == "log_level":
         value = {"WARN": "WARNING", "FATAL": "CRITICAL"}.get(value.upper(), value.upper())
         if value not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "NOTSET"}:
@@ -97,6 +104,8 @@ class Settings:
     port: int = DEFAULT_API_PORT
     renderer_backend: str = "auto"
     renderer_sink: str = "auto"
+    decoder_mode: str = "auto"
+    output_fps: int = 5
     rtsp_tls_ca_file: str | None = None
     output_name: str | None = None
     output_mode: str | None = None
@@ -143,6 +152,7 @@ class Settings:
 
 DEFAULT_CONFIG_PATH = CONFIG_DIR / "config.json"
 RENDERER_BACKEND_OVERRIDE_PATH = DATA_DIR / "renderer-backend.json"
+_RENDERER_PREFERENCES_LOCK = threading.Lock()
 
 
 def _write_json(path: Path, document: dict[str, Any]) -> None:
@@ -184,10 +194,46 @@ def _write_json(path: Path, document: dict[str, Any]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def save_renderer_backend(backend: str) -> None:
-    if not isinstance(backend, str) or backend not in RENDERER_BACKENDS:
+def _read_renderer_preferences() -> dict[str, Any]:
+    try:
+        raw = json.loads(RENDERER_BACKEND_OVERRIDE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise SettingsError("Saved renderer preferences must be a JSON object")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError, ValueError):
+        warnings.warn("Ignoring unreadable saved renderer-backend override", UserWarning, stacklevel=2)
+        return {}
+    preferences = {}
+    for key in ("renderer_backend", "decoder_mode", "output_fps"):
+        if key not in raw:
+            continue
+        try:
+            if key == "renderer_backend" and raw[key] not in RENDERER_BACKENDS:
+                raise SettingsError("Unsupported renderer backend")
+            preferences[key] = _normalize_setting(key, raw[key])
+        except (SettingsError, TypeError):
+            warnings.warn(f"Ignoring invalid saved renderer-backend override field {key}", UserWarning, stacklevel=2)
+    return preferences
+
+
+def save_renderer_preferences(
+    *, backend: str | None = None, decoder_mode: str | None = None, output_fps: int | None = None,
+) -> None:
+    if backend is not None and (not isinstance(backend, str) or backend not in RENDERER_BACKENDS):
         raise SettingsError("Unsupported renderer backend")
-    _write_json(RENDERER_BACKEND_OVERRIDE_PATH, {"renderer_backend": backend})
+    updates = {
+        key: _normalize_setting(key, value)
+        for key, value in {"renderer_backend": backend, "decoder_mode": decoder_mode, "output_fps": output_fps}.items()
+        if value is not None
+    }
+    if updates:
+        with _RENDERER_PREFERENCES_LOCK:
+            _write_json(RENDERER_BACKEND_OVERRIDE_PATH, _read_renderer_preferences() | updates)
+
+
+def save_renderer_backend(backend: str) -> None:
+    save_renderer_preferences(backend=backend)
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -200,20 +246,11 @@ def load_settings(path: Path | None = None) -> Settings:
         raise SettingsError(f"Cannot read valid Mosaivue JSON configuration at {path}") from exc
     if not isinstance(raw, dict):
         raise SettingsError("Mosaivue configuration must be a JSON object")
-    try:
-        override = json.loads(RENDERER_BACKEND_OVERRIDE_PATH.read_text(encoding="utf-8"))
-        selected = override.get("renderer_backend") if isinstance(override, dict) else None
-        if isinstance(selected, str) and selected in RENDERER_BACKENDS:
-            raw["renderer_backend"] = selected
-        else:
-            warnings.warn("Ignoring invalid saved renderer-backend override", UserWarning, stacklevel=2)
-    except FileNotFoundError:
-        pass
-    except (OSError, UnicodeError, ValueError):
-        warnings.warn("Ignoring unreadable saved renderer-backend override", UserWarning, stacklevel=2)
+    raw.update(_read_renderer_preferences())
     env_map = {
         "MOSAIVUE_BIND": "bind", "MOSAIVUE_PORT": "port",
         "MOSAIVUE_RENDERER_BACKEND": "renderer_backend", "MOSAIVUE_RENDERER_SINK": "renderer_sink",
+        "MOSAIVUE_DECODER_MODE": "decoder_mode", "MOSAIVUE_OUTPUT_FPS": "output_fps",
         "MOSAIVUE_RTSP_TLS_CA_FILE": "rtsp_tls_ca_file", "MOSAIVUE_LOG_LEVEL": "log_level",
         "MOSAIVUE_SECURE_COOKIES": "secure_cookies", "MOSAIVUE_SESSION_HOURS": "session_hours",
         "MOSAIVUE_WEB_PREVIEW_ENABLED": "web_preview_enabled",

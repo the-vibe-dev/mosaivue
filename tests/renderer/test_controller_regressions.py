@@ -369,3 +369,33 @@ async def test_same_number_import_requires_reapply_before_rotation_or_focus_rest
         assert not controller.focused
     finally:
         await controller.shutdown()
+
+
+async def test_playback_timeout_preserves_previous_wall(db, cipher, monkeypatch):
+    data = seed_wall(db)
+    controller = await controller_for(db, cipher, data)
+    controller.acceptance_timeout = 0.05
+    try:
+        prior = controller.applied_generation
+        group = db.get(RotationGroup, data["group"])
+        group.start_position = 1
+        db.commit()
+        original = controller.backend.health
+
+        def unavailable():
+            state = original()
+            state["streams"]["slot-0"]["state"] = "CONNECTING"
+            return state
+
+        monkeypatch.setattr(controller.backend, "health", unavailable)
+        with pytest.raises(TimeoutError):
+            await controller.apply_layout(data["layout"])
+        assert controller.operation["state"] == "rolled_back"
+        assert controller.current_specs["slot-0"].camera_id == data["cameras"][0]
+        assert controller.applied_generation == prior
+        monkeypatch.setattr(controller.backend, "health", original)
+        await controller.apply_layout(data["layout"])
+        assert controller.operation["state"] == "accepted"
+        assert controller.applied_generation != prior
+    finally:
+        await controller.shutdown()

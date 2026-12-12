@@ -161,6 +161,8 @@ def detect_capabilities() -> dict[str, Any]:
     }
     decoders = sorted(discovered) if discovered else legacy_decoders
     sinks = [name for name in ("kmssink", "waylandsink", "ximagesink", "fbdevsink") if plugins.get(name)]
+    from ..renderer.factory import _legacy_pi_player
+
     recommended = "balanced"
     if pi_model and "Raspberry Pi 3" in pi_model:
         recommended = "performance"
@@ -220,7 +222,7 @@ def detect_capabilities() -> dict[str, Any]:
         "recommended_profile": recommended,
         "recommended_backend": (
             "omxplayer"
-            if pi_model and "Raspberry Pi 3" in pi_model
+            if pi_model and _legacy_pi_player(pi_model)
             and shutil.which("omxplayer") and Path("/dev/vchiq").exists()
             else "gstreamer" if plugins.get("compositor") else None
         ),
@@ -263,7 +265,7 @@ def live_metrics() -> dict[str, Any]:
     memory = psutil.virtual_memory()
     load = os.getloadavg() if hasattr(os, "getloadavg") else (0.0, 0.0, 0.0)
     return {
-        "cpu_percent": psutil.cpu_percent(interval=0.05),
+        "cpu_percent": psutil.cpu_percent(interval=None),
         "cpu_temperature_c": cpu_temperature(),
         "memory": {
             "percent": memory.percent,

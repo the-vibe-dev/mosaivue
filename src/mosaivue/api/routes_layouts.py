@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-from contextlib import suppress
-
 from fastapi import APIRouter, HTTPException, Request, Response
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from ..models import Layout
 from ..renderer.rpc import RendererRPCError
 from ..schemas import (
     LayoutCreate,
@@ -48,6 +44,19 @@ def layout_templates(_: Auth) -> list[dict[str, object]]:
     def slot(name: str, x: float, y: float, w: float, h: float) -> dict[str, object]:
         return {"name": name, "x": x, "y": y, "width": w, "height": h}
 
+    from math import ceil, sqrt
+
+    featured = []
+    for count in range(2, 17):
+        columns = ceil(sqrt((count - 1) / 2))
+        rows = ceil((count - 1) / columns)
+        slots = [slot("Primary", 0, 0, 0.5, 1)]
+        for row in range(rows):
+            items = min(columns, count - 1 - row * columns)
+            for column in range(items):
+                slots.append(slot(str(len(slots) + 1), 0.5 + column * 0.5 / items, row / rows, 0.5 / items, 1 / rows))
+        featured.append({"id": f"featured-{count}", "name": f"{count} cameras", "slots": slots})
+
     return [
         {"id": "2x2", "name": "2 × 2", "slots": [slot(str(i + 1), (i % 2) / 2, (i // 2) / 2, 0.5, 0.5) for i in range(4)]},
         {"id": "3x3", "name": "3 × 3", "slots": [slot(str(i + 1), (i % 3) / 3, (i // 3) / 3, 1 / 3, 1 / 3) for i in range(9)]},
@@ -69,6 +78,8 @@ def layout_templates(_: Auth) -> list[dict[str, object]]:
                 *[slot(str(i + 2), 2 / 3, i / 5, 1 / 3, 1 / 5) for i in range(5)],
             ],
         },
+        {"id": "4x4", "name": "4 × 4", "slots": [slot(str(i + 1), (i % 4) / 4, (i // 4) / 4, 0.25, 0.25) for i in range(16)]},
+        *featured,
     ]
 
 
@@ -185,17 +196,11 @@ async def activate_layout(
     except LayoutRevisionConflict as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
 
-    previous = db.scalar(select(Layout).where(Layout.active.is_(True)))
     try:
         renderer_status = await request.app.state.renderer.call(
             "apply_layout", layout_id=layout.id, revision=target_revision, revision_id=target_revision_id,
         )
     except RendererRPCError as exc:
-        if previous and previous.id != layout.id:
-            with suppress(RendererRPCError):
-                await request.app.state.renderer.call(
-                    "apply_layout", layout_id=previous.id, revision=previous.current_revision
-                )
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     try:
         layout = service.activate(layout_id, revision_number=target_revision, revision_id=target_revision_id)

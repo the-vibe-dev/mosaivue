@@ -99,10 +99,10 @@ export async function login(username, password) {
     setCsrf(state.csrf_token);
     return state;
 }
-export async function setup(setupToken, username, password, rendererBackend) {
+export async function setup(setupToken, username, password, renderer) {
     const state = await api('/auth/setup', {
         method: 'POST',
-        body: JSON.stringify({ setup_token: setupToken, username, password, renderer_backend: rendererBackend }),
+        body: JSON.stringify({ setup_token: setupToken, username, password, ...renderer }),
     });
     setCsrf(state.csrf_token);
     return state;

@@ -96,7 +96,7 @@ def sanitized_configuration(db: Session) -> dict[str, Any]:
                     {
                         "id": profile.id,
                         "name": profile.name,
-                        "url": redact(profile.url),
+                        "url": "[source omitted]",
                         "transport": profile.transport,
                         "codec": profile.codec,
                         "width": profile.width,

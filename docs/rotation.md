@@ -33,7 +33,7 @@ In b4, manual Previous/Next with preconnection prepares the requested source eve
 
 A legacy `placeholder` group setting is retained for compatibility and currently behaves as Hold; it is disabled as a new UI selection. There is no implemented group-level placeholder failure policy. Existing GStreamer connecting/stalled-source placeholder graphics are a separate recovery mechanism.
 
-`rotate_together_group` remains stored metadata. It does not implement synchronized switching across tiles. Independent slots may change at different moments, and there is no frame-synchronized multi-display guarantee.
+Set the same `rotate_together_group` and interval on groups to align their switch deadlines within one renderer. Each tile keeps its own cursor. Camera startup and decoding can still cause visible timing differences. Separate displays have independent clocks.
 
 ## Health counters and qualification
 

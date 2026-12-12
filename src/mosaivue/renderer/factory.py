@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,16 @@ from ..config import Settings
 from .base import RendererBackend
 from .gstreamer import GStreamerRenderer
 from .omxplayer import OmxPlayerRenderer
+
+
+def _legacy_pi_player(model: str) -> bool:
+    if any(f"Raspberry Pi {generation}" in model for generation in ("1", "2", "3", "Zero")):
+        return True
+    return (
+        model.startswith("Raspberry Pi 4 ")
+        and sys.maxsize < 2**32
+        and any(Path("/sys/bus/platform/drivers/vc4_firmware_kms").glob("*.firmwarekms"))
+    )
 
 
 def available_backends(settings: Settings | None = None) -> list[dict[str, Any]]:
@@ -30,11 +41,14 @@ def create_backend(settings: Settings) -> RendererBackend:
             model = Path("/proc/device-tree/model").read_bytes().decode(errors="replace")
         except OSError:
             model = ""
-        if any(f"Raspberry Pi {generation}" in model for generation in ("1", "2", "3", "Zero")):
+        if _legacy_pi_player(model):
             return OmxPlayerRenderer()
     capabilities = GStreamerRenderer.detect()
     if requested in {"auto", "gstreamer"} and capabilities.available:
-        return GStreamerRenderer(tls_ca_file=settings.rtsp_tls_ca_file)
+        return GStreamerRenderer(
+            tls_ca_file=settings.rtsp_tls_ca_file, decoder_mode=settings.decoder_mode,
+            output_fps=settings.output_fps,
+        )
     if requested == "test" and (settings.allow_test_backend or os.environ.get("MOSAIVUE_TESTING") == "1"):
         from .testing import TestRenderer
 

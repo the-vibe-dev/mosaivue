@@ -3,15 +3,16 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 
 from ..config import load_settings
+from ..renderer.acceptance import saved_generation
 from ..renderer.factory import available_backends
 from ..renderer.rpc import RendererRPCError
 from ..schemas import FocusRequest, RendererConfigRequest
 from ..services.renderer_config import (
     renderer_config,
     request_renderer_restart,
-    select_renderer_backend,
+    select_renderer_preferences,
 )
-from .dependencies import CSRF, Auth
+from .dependencies import CSRF, DB, Auth
 
 router = APIRouter(prefix="/renderer", tags=["renderer"])
 
@@ -31,7 +32,9 @@ def set_renderer_config(payload: RendererConfigRequest, auth: CSRF) -> dict[str,
     if not auth.user.is_admin:
         raise HTTPException(status_code=403, detail="Administrator access required")
     try:
-        changed = select_renderer_backend(payload.renderer_backend)
+        changed = select_renderer_preferences(
+            backend=payload.renderer_backend, decoder_mode=payload.decoder_mode, output_fps=payload.output_fps,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     restarted = request_renderer_restart() if changed else False
@@ -39,9 +42,13 @@ def set_renderer_config(payload: RendererConfigRequest, auth: CSRF) -> dict[str,
 
 
 @router.get("/status")
-async def status(request: Request, _: Auth) -> dict[str, object]:
+async def status(request: Request, db: DB, _: Auth) -> dict[str, object]:
     try:
-        return await request.app.state.renderer.call("status")
+        result = await request.app.state.renderer.call("status")
+        if result.get("active_layout_id") and result.get("applied_generation"):
+            result["saved_generation"] = saved_generation(db, result["active_layout_id"])
+            result["pending_changes"] = result["saved_generation"] != result["applied_generation"]
+        return result
     except RendererRPCError as exc:
         return {"state": "UNAVAILABLE", "error": str(exc), "streams": {}}
 

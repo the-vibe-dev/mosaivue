@@ -1,0 +1,22 @@
+[Unit]
+Description=Mosaivue local automation bridge
+After=network-online.target mosaivue-server.service
+PartOf=mosaivue-server.service
+ConditionPathExists=/etc/mosaivue/automation.json
+ConditionPathExists=/etc/mosaivue/automation.env
+
+[Service]
+Type=simple
+User=mosaivue
+Group=mosaivue
+EnvironmentFile=/etc/mosaivue/automation.env
+ExecStart=/opt/mosaivue/current/.venv/bin/mosaivue-automation
+Restart=on-failure
+RestartSec=10
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

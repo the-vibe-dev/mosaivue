@@ -1,5 +1,6 @@
 import { ApiError, api, getAuth, login, logout, setup } from './api.js';
-import { aboutPage, backupPage, camerasPage, dashboardPage, displayPage, layoutEditorPage, layoutsPage, logsPage, remotePage, rendererPage, rotationsPage, schedulesPage, systemPage, } from './pages.js';
+import { raspberryPiRendererHelp, rendererPerformanceFields } from './display-state.js';
+import { aboutPage, accessPage, activityPage, backupPage, camerasPage, dashboardPage, livePage, playlistsPage, displayPage, layoutEditorPage, layoutsPage, logsPage, remotePage, rendererPage, rotationsPage, schedulesPage, systemPage, } from './pages.js';
 import { resolve, route, startRouter } from './router.js';
 import { escapeHtml, icon, toast } from './ui.js';
 const app = document.querySelector('#app');
@@ -9,8 +10,10 @@ let eventStream = null;
 let eventRefreshTimer = null;
 const navigation = [
     { href: '/', label: 'Dashboard', icon: 'grid' },
+    { href: '/live', label: 'Live view', icon: 'display' },
     { href: '/cameras', label: 'Cameras', icon: 'camera' },
     { href: '/layouts', label: 'Layouts', icon: 'layout' },
+    { href: '/playlists', label: 'Playlists', icon: 'play' },
     { href: '/rotations', label: 'Rotation groups', icon: 'rotate' },
     { href: '/schedules', label: 'Schedules', icon: 'display' },
     { href: '/display', label: 'Display', icon: 'display' },
@@ -18,6 +21,8 @@ const navigation = [
     { href: '/system', label: 'System', icon: 'system' },
     { href: '/logs', label: 'Logs', icon: 'logs' },
     { href: '/backup', label: 'Backup', icon: 'backup' },
+    { href: '/activity', label: 'Activity', icon: 'gauge' },
+    { href: '/access', label: 'Access', icon: 'lock' },
     { href: '/about', label: 'About', icon: 'info' },
 ];
 function errorText(error) {
@@ -65,8 +70,9 @@ async function showSetup(renderer) {
       <label><span>Administrator username</span><input class="input" name="username" autocomplete="username" required minlength="3" value="admin" /></label>
       <label><span>Password</span><input class="input" name="password" type="password" autocomplete="new-password" required minlength="12" /></label>
       <label><span>Confirm password</span><input class="input" name="confirm" type="password" autocomplete="new-password" required minlength="12" /></label>
-      <label><span>Display player</span><select class="select" name="renderer_backend">${backendOptions}</select></label>
-      <p class="form-help">Automatic chooses OMXPlayer on supported older Pi models and GStreamer elsewhere.</p>
+      <label><span>Display player</span><select class="select" name="renderer_backend" aria-describedby="setup-renderer-help">${backendOptions}</select></label>
+      <p class="form-help" id="setup-renderer-help">${raspberryPiRendererHelp}</p>
+      ${rendererPerformanceFields(renderer)}
       <button class="button button-primary button-full" type="submit">Create administrator</button>
       <p class="form-help">The setup token is stored at <code>/etc/mosaivue/setup-token</code> until it is used.</p>
     </form>`);
@@ -82,7 +88,11 @@ async function showSetup(renderer) {
         }
         submit.disabled = true;
         try {
-            auth = await setup(String(data.get('token') ?? ''), String(data.get('username') ?? ''), password, String(data.get('renderer_backend') ?? 'auto'));
+            auth = await setup(String(data.get('token') ?? ''), String(data.get('username') ?? ''), password, {
+                renderer_backend: String(data.get('renderer_backend') ?? 'auto'),
+                decoder_mode: String(data.get('decoder_mode') ?? 'auto'),
+                output_fps: Number(data.get('output_fps') ?? 5),
+            });
             await showApplication();
             if (auth?.renderer_restart_requested) {
                 toast('Display player is restarting', 'success');
@@ -131,7 +141,7 @@ function shellMarkup() {
           <img class="brand-logo" src="/brand/mosaivue-logo.png" alt="Mosaivue" />
         </a>
         <nav class="primary-nav" aria-label="Primary">
-          ${navigation.map((item) => `<a href="${item.href}" data-route data-nav="${item.href}">${icon(item.icon)}<span>${item.label}</span></a>`).join('')}
+          ${navigation.filter(item => auth?.user.is_admin || item.href === '/live').map((item) => `<a href="${item.href}" data-route data-nav="${item.href}">${icon(item.icon)}<span>${item.label}</span></a>`).join('')}
         </nav>
         <div class="sidebar-remote"><a href="/remote" data-route>${icon('remote')}<span><strong>Display remote</strong><small>Phone-friendly controls</small></span>${icon('chevron')}</a></div>
         <div class="sidebar-footer"><span class="privacy-mark">${icon('lock')}</span><span><strong>Local-first</strong><small>No telemetry or cloud account</small></span></div>
@@ -160,9 +170,11 @@ function shellMarkup() {
 }
 function registerRoutes() {
     route('/', dashboardPage);
+    route('/live', livePage);
     route('/cameras', camerasPage);
     route('/layouts', layoutsPage);
     route('/layouts/:id/edit', ({ id }) => layoutEditorPage(id ?? ''));
+    route('/playlists', playlistsPage);
     route('/rotations', rotationsPage);
     route('/schedules', schedulesPage);
     route('/display', displayPage);
@@ -170,6 +182,8 @@ function registerRoutes() {
     route('/system', systemPage);
     route('/logs', logsPage);
     route('/backup', backupPage);
+    route('/activity', activityPage);
+    route('/access', accessPage);
     route('/about', aboutPage);
     route('/remote', remotePage);
 }
@@ -277,12 +291,24 @@ function connectEvents() {
         catch {
             return;
         }
+        if (message.type === 'wall.health' && message.data) {
+            const change = message.data;
+            const ok = ['recovered', 'RUNNING', 'READY'].includes(change.state);
+            toast((change.camera_id ? 'Camera ' + change.camera_id.slice(0, 8) : 'Renderer') + ' · ' + change.state, ok ? 'success' : 'warning');
+        }
+        if (message.type === 'renderer.status' && message.data) {
+            window.dispatchEvent(new CustomEvent('mosaivue:streams', { detail: message.data }));
+        }
         if (!['renderer.status', 'layout.activated', 'camera.health', 'rotation.changed'].includes(message.type ?? ''))
             return;
         if (eventRefreshTimer !== null)
             window.clearTimeout(eventRefreshTimer);
         eventRefreshTimer = window.setTimeout(() => {
-            if (['/', '/renderer', '/remote'].includes(location.pathname))
+            if (document.hidden || document.querySelector('dialog[open]'))
+                return;
+            if (message.type === 'renderer.status' && location.pathname === '/renderer')
+                return;
+            if (['/', '/renderer', '/remote'].includes(location.pathname) && !document.activeElement?.matches('input,select,textarea,button'))
                 void resolve();
         }, 500);
     };
@@ -290,8 +316,23 @@ function connectEvents() {
         // EventSource reconnects automatically. Do not make intermittent renderer restarts noisy.
     };
 }
+window.addEventListener('mosaivue:reauth', event => {
+    auth = event.detail;
+    const username = document.querySelector('#user-button strong');
+    if (username)
+        username.textContent = auth.user.username;
+    connectEvents();
+});
 async function showApplication() {
+    if (!auth?.user.is_admin && !(auth?.user.role === 'operator' && location.pathname === '/remote')) {
+        history.replaceState(history.state, '', '/live');
+    }
     app.innerHTML = shellMarkup();
+    if (!auth?.user.is_admin) {
+        app.querySelector('.product-lockup')?.setAttribute('href', '/live');
+        if (auth?.user.role !== 'operator')
+            app.querySelectorAll('.topbar-remote,.sidebar-remote').forEach(item => item.remove());
+    }
     wireShell();
     applyTheme(localStorage.getItem('mosaivue.theme') ?? 'light');
     if (!routerStarted) {

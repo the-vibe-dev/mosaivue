@@ -179,3 +179,90 @@ def test_credential_validation_does_not_echo_secret_input(appliance):
     assert response.status_code == 422
     assert "secret-value" not in response.text
     assert "password" in response.json()["detail"]
+
+
+def test_dry_run_playlists_and_readiness(appliance):
+    client, headers, application = appliance
+    state = {"state": "READY", "streams": {}}
+
+    async def renderer(method, **kwargs):
+        return state
+
+    application.state.renderer.call = renderer
+    assert client.get("/readyz").status_code == 200
+    state["expected_streams"] = 1
+    assert client.get("/readyz").status_code == 503
+    state["streams"] = {"slot": {"state": "LIVE"}}
+    assert client.get("/readyz").status_code == 200
+    wall = client.post("/api/v1/layouts", headers=headers, json={"name": "Wall"}).json()
+    path = "/api/v1/playlists"
+    data = {"name": "Daily", "layout_ids": [wall["id"]]}
+    created = client.post(path, headers=headers, json=data)
+    assert created.status_code == 201
+    identifier = created.json()["id"]
+    doc = client.get("/api/v1/backup/export").json()
+    doc["layouts"][0]["name"] = "Replacement"
+    response = client.post("/api/v1/backup/validate", headers=headers, json={"document": doc, "merge": False})
+    assert response.status_code == 200, response.text
+    assert client.get("/api/v1/layouts").json()[0]["name"] == "Wall"
+    state["playlist"] = {"id": identifier}
+    assert client.delete(f"{path}/{identifier}", headers=headers).status_code == 409
+    state["playlist"] = {}
+    assert client.delete(f"{path}/{identifier}", headers=headers).status_code == 204
+
+
+def test_scoped_automation_and_accounts(appliance):
+    client, headers, application = appliance
+    api = "/api/v1"
+
+    async def renderer(method, **kwargs):
+        return {"state": "RUNNING", "streams": {"a": {"state": "LIVE"}}}
+
+    application.state.renderer.call = renderer
+    for scope in ("control", "status"):
+        result = client.post(api+"/access/keys", headers=headers, json={"name": "Hall", "scope": scope})
+        assert result.status_code == 201
+        token = result.json()["token"]
+        assert token not in client.get(api+"/access").text
+        bearer = {"Authorization": "Bearer "+token}
+        assert client.get(api+"/integrations/status", headers=bearer).json()["live"] == 1
+        result_code = client.post(api+"/integrations/restore", headers=bearer).status_code
+        assert result_code == (200 if scope == "control" else 403)
+        assert client.delete(api+"/access/keys/"+result.json()["id"], headers=headers).status_code == 204
+        assert client.get(api+"/integrations/status", headers=bearer).status_code == 401
+
+    admin = client.cookies.get("mosaivue_session")
+    client.post(api+"/cameras", headers=headers, json={"name":"Test", "stream_profiles":[{"url":"rtsp://example.test/private"}]})
+    for role in ("operator", "viewer"):
+        account = {"username": role, "password": "fixture password only"}
+        created = client.post(api+"/access/users", headers=headers, json={**account, "role": role})
+        assert created.status_code == 201
+        login = client.post(api+"/auth/login", json=account)
+        assert login.json()["user"]["role"] == role
+        user_headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+        assert client.get(api+"/access").status_code == 403
+        assert client.get(api+"/cameras").json()[0]["stream_profiles"][0]["url"] == ""
+        assert client.post(api+"/renderer/restore", headers=user_headers).status_code == (200 if role == "operator" else 403)
+        assert client.post(api+"/layouts", headers=user_headers, json={"name":"Denied"}).status_code == 403
+        disabled = client.post(api+"/access/users/"+created.json()["id"]+"/disable",
+                               headers={**headers, "Cookie": f"mosaivue_session={admin}"})
+        assert disabled.status_code == 200
+        assert client.get(api+"/auth/me").status_code == 401
+        client.cookies.clear()
+        client.cookies.set("mosaivue_session", admin, domain="testserver.local")
+
+
+def test_account_changes_and_activity(appliance):
+    client, headers, _ = appliance
+    path = "/api/v1/access/users"
+    account = {"username": "observer", "password": "Temporary fixture password", "role": "viewer"}
+    identifier = client.post(path, headers=headers, json=account).json()["id"]
+    replacement = {"role": "operator", "password": "New fixture password!"}
+    result = client.patch(f"{path}/{identifier}", headers=headers, json=replacement)
+    assert result.status_code == 200 and result.json()["role"] == "operator"
+    activity = client.get("/api/v1/activity")
+    assert activity.json()[0]["action"] == "PATCH /api/v1/access/users/{identifier}"
+    assert replacement["password"] not in activity.text
+    assert client.post("/api/v1/auth/login", json=account).status_code == 401
+    account.update(replacement)
+    assert client.post("/api/v1/auth/login", json=account).json()["user"]["role"] == "operator"

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import signal
 from concurrent.futures import Future
 from contextlib import suppress
@@ -12,14 +13,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import load_settings
+from ..constants import DATA_DIR
 from ..db import get_session_factory, init_db
 from ..logging_utils import configure_logging
-from ..models import DisplayProfile, Layout
+from ..models import DisplayProfile, Layout, LayoutRevision
 from ..security import CredentialCipher, KeyManager
+from ..services.playlists import PlaylistPlayer
 from ..services.schedules import select_scheduled_layout
 from .controller import RendererController
 from .factory import create_backend
 from .gstreamer import GStreamerRenderer
+from .outputs import configured
 from .rpc import RendererRPCServer
 
 LOGGER = logging.getLogger(__name__)
@@ -37,6 +41,7 @@ async def watch_schedules(
             if enabled and not controller.focused:
                 with session_factory() as db:
                     scheduled = select_scheduled_layout(db, datetime.now().astimezone())
+                controller.schedule_active = bool(scheduled)
                 if scheduled and scheduled != controller.active_layout_id:
                     await controller.apply_layout(scheduled)
         except asyncio.CancelledError:
@@ -74,16 +79,41 @@ async def run_daemon() -> None:
     cipher = CredentialCipher(KeyManager().load_or_create())
     width, height = 1920, 1080
     active_layout_id: str | None = None
+    applied = None
+    secondary = os.getenv("MOSAIVUE_OUTPUT_INSTANCE")
     with session_factory() as db:
-        active = db.scalar(select(Layout).where(Layout.active.is_(True)))
+        if secondary:
+            if not os.getenv("DISPLAY") or settings.renderer_sink != "ximagesink":
+                raise ValueError("Additional outputs require a dedicated X11 screen")
+            active = db.get(Layout, os.environ["MOSAIVUE_OUTPUT_LAYOUT"])
+            if not active:
+                raise ValueError("Configured output layout does not exist")
+            settings.schedule_enabled = False
+            settings.renderer_backend = "gstreamer"
+        else:
+            active = db.scalar(select(Layout).where(Layout.active.is_(True)))
         if active:
             active_layout_id = active.id
+            if not secondary:
+                applied = db.scalar(select(LayoutRevision).where(
+                    LayoutRevision.layout_id == active.id, LayoutRevision.status == "active"
+                ).order_by(LayoutRevision.revision.desc()))
             if active.display_profile_id:
                 profile = db.get(DisplayProfile, active.display_profile_id)
                 if profile:
                     width, height = profile.width, profile.height
     backend = create_backend(settings)
-    backend.initialize(width=width, height=height, sink=settings.renderer_sink)
+    sink = settings.renderer_sink
+    if isinstance(backend, GStreamerRenderer) and sink in {"auto", "ximagesink"}:
+        try:
+            outputs = configured()
+            if outputs:
+                width, height = outputs.apply()
+                sink = "ximagesink"
+                backend.fixed_output_size = width, height
+        except Exception:
+            LOGGER.exception("Could not apply X11 output configuration, using detected output")
+    backend.initialize(width=width, height=height, sink=sink)
     controller = RendererController(
         backend,
         session_factory,
@@ -107,15 +137,42 @@ async def run_daemon() -> None:
         backend.set_failure_callback(request_failover)
     if active_layout_id:
         try:
-            await controller.apply_layout(active_layout_id)
+            await controller.apply_layout(
+                active_layout_id, applied.revision if applied else None,
+                revision_id=applied.id if applied else None,
+            )
         except Exception:
             LOGGER.exception("Unable to render the active layout at startup")
+            await controller.shutdown()
+            raise
+
+    # Cold starts must keep retrying offline sources. Interactive changes have
+    # a previous wall to fall back to and require playback confirmation.
+    controller.acceptance_timeout = 35
+    player = PlaylistPlayer(controller.apply_layout, lambda: controller.focused or controller.schedule_active)
+
+    if not secondary:
+        with session_factory() as db:
+            player.load(DATA_DIR / "playlist-cursor.json", db)
+
+    async def apply_manual(**params) -> dict:
+        async with player.lock:
+            result = await controller.apply_layout(**params)
+            if player.playlist:
+                player.stop()
+            return result
+
+    async def playlist_control(action_name: str, identifier: str, data: dict) -> dict:
+        if action_name != "start" and player.identifier != identifier:
+            raise ValueError("Playlist is not active")
+        return await player.command(action_name, identifier, data)
 
     server = RendererRPCServer(
         {
             "ping": lambda: {"pong": True},
-            "status": controller.status,
-            "apply_layout": controller.apply_layout,
+            "status": lambda: {**controller.status(), "playlist": player.status()},
+            "playlist_control": playlist_control,
+            "apply_layout": apply_manual,
             "focus_camera": controller.focus_camera,
             "restore_layout": controller.restore_layout,
             "restart_stream": controller.restart_stream,
@@ -132,6 +189,7 @@ async def run_daemon() -> None:
             loop.add_signal_handler(sig, stop_event.set)
 
     tasks = [
+        asyncio.create_task(player.watch(), name="playlist"),
         asyncio.create_task(server.serve_forever(), name="renderer-rpc"),
         asyncio.create_task(
             watch_schedules(controller, session_factory, stop_event, enabled=settings.schedule_enabled),

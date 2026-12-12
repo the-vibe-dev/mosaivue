@@ -373,10 +373,14 @@ class SetupRequest(BaseModel):
     username: str = Field(min_length=3, max_length=255)
     password: str = Field(min_length=12, max_length=1024)
     renderer_backend: Literal["auto", "gstreamer", "omxplayer"] | None = None
+    decoder_mode: Literal["auto", "hardware", "software"] | None = None
+    output_fps: int | None = Field(default=None, ge=1, le=60)
 
 
 class RendererConfigRequest(BaseModel):
-    renderer_backend: Literal["auto", "gstreamer", "omxplayer"]
+    renderer_backend: Literal["auto", "gstreamer", "omxplayer"] | None = None
+    decoder_mode: Literal["auto", "hardware", "software"] | None = None
+    output_fps: int | None = Field(default=None, ge=1, le=60)
 
 
 class LoginRequest(BaseModel):

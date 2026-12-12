@@ -18,7 +18,7 @@ from ..security import (
 from ..services.renderer_config import (
     renderer_config,
     request_renderer_restart,
-    select_renderer_backend,
+    select_renderer_preferences,
 )
 from .dependencies import CSRF, DB, Auth, login_limiter
 
@@ -59,12 +59,12 @@ def setup(payload: SetupRequest, request: Request, response: Response, db: DB) -
         raise HTTPException(status_code=409, detail="Initial setup is already complete")
     if not verify_setup_token(payload.setup_token):
         raise HTTPException(status_code=403, detail="Invalid setup token")
-    backend_changed = False
-    if payload.renderer_backend is not None:
-        try:
-            backend_changed = select_renderer_backend(payload.renderer_backend)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        renderer_changed = select_renderer_preferences(
+            backend=payload.renderer_backend, decoder_mode=payload.decoder_mode, output_fps=payload.output_fps,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     user = User(username=payload.username, password_hash=hash_password(payload.password), is_admin=True)
     db.add(user)
     db.flush()
@@ -81,10 +81,10 @@ def setup(payload: SetupRequest, request: Request, response: Response, db: DB) -
     # either a usable account or a setup token.
     db.commit()
     consume_setup_token()
-    renderer_restart_requested = request_renderer_restart() if backend_changed else False
+    renderer_restart_requested = request_renderer_restart() if renderer_changed else False
     _set_session_cookie(response, created.token, settings.session_hours * 3600, secure=settings.secure_cookies)
     return {
-        "user": {"id": user.id, "username": user.username, "is_admin": user.is_admin},
+        "user": {"id": user.id, "username": user.username, "is_admin": user.is_admin, "role": user.role},
         "csrf_token": created.csrf_token,
         "expires_at": created.expires_at,
         "renderer_restart_requested": renderer_restart_requested,
@@ -109,7 +109,7 @@ def login(payload: LoginRequest, request: Request, response: Response, db: DB) -
     db.commit()
     _set_session_cookie(response, created.token, settings.session_hours * 3600, secure=settings.secure_cookies)
     return {
-        "user": {"id": user.id, "username": user.username, "is_admin": user.is_admin},
+        "user": {"id": user.id, "username": user.username, "is_admin": user.is_admin, "role": user.role},
         "csrf_token": created.csrf_token,
         "expires_at": created.expires_at,
     }
@@ -128,7 +128,7 @@ def logout(response: Response, request: Request, db: DB, _: CSRF) -> dict[str, b
 @router.get("/me")
 def me(auth: Auth) -> dict[str, object]:
     return {
-        "user": {"id": auth.user.id, "username": auth.user.username, "is_admin": auth.user.is_admin},
+        "user": {"id": auth.user.id, "username": auth.user.username, "is_admin": auth.user.is_admin, "role": auth.user.role},
         "csrf_token": auth.session.csrf_token,
         "expires_at": auth.session.expires_at,
     }

@@ -130,7 +130,7 @@ class LayoutService:
         if "display_profile_id" in payload.model_fields_set:
             layout.display_profile_id = payload.display_profile_id
         self.db.add(LayoutRevision(
-            layout_id=layout.id, revision=next_revision, status=payload.status,
+            layout_id=layout.id, revision=next_revision, status="draft" if payload.status == "active" else payload.status,
             data=data.model_dump(mode="json"), created_by=user_id,
         ))
         layout.current_revision = next_revision
@@ -220,6 +220,9 @@ class LayoutService:
             raise LayoutValidationError(errors, warnings)
         self.db.execute(update(Layout).values(active=False))
         layout.active = True
+        self.db.execute(update(LayoutRevision).where(
+            LayoutRevision.layout_id == layout_id, LayoutRevision.status == "active",
+        ).values(status="draft"))
         revision.status = "active"
         self.db.flush()
         self.db.refresh(layout)
@@ -229,6 +232,12 @@ class LayoutService:
         layout = self.get(layout_id)
         if layout.active:
             raise ValueError("The active layout cannot be deleted")
+        from ..models import Setting
+        from .playlists import PREFIX
+
+        for item in self.db.scalars(select(Setting).where(Setting.key.startswith(PREFIX))):
+            if layout_id in item.value["layout_ids"]:
+                raise ValueError("Remove this layout from its playlist first")
         self.db.delete(layout)
 
     def revisions(self, layout_id: str) -> list[LayoutRevision]:
@@ -295,7 +304,9 @@ class LayoutService:
         )
         stale = revisions[MAX_LAYOUT_REVISIONS:]
         if stale:
-            self.db.execute(delete(LayoutRevision).where(LayoutRevision.id.in_(stale)))
+            self.db.execute(delete(LayoutRevision).where(
+                LayoutRevision.id.in_(stale), LayoutRevision.status != "active",
+            ))
 
 
 def _overlaps(first: dict[str, Any], second: dict[str, Any]) -> bool:

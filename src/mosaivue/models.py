@@ -66,7 +66,35 @@ class StreamProfile(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4)
     camera_id: Mapped[str] = mapped_column(ForeignKey("cameras.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(100), default="Main")
-    url: Mapped[str] = mapped_column(Text, nullable=False)
+    _stored_url: Mapped[str] = mapped_column("url", Text, nullable=False)
+
+    def __init__(self, **kwargs):
+        # Bind ciphertext to the final identity regardless of keyword order.
+        url = kwargs.pop("url", None)
+        super().__init__(**kwargs)
+        if url is not None:
+            self.url = url
+
+    @property
+    def url(self) -> str:
+        from .security import CredentialCipher, KeyManager
+
+        if not self._stored_url.startswith("mv1:"):
+            return self._stored_url
+        return CredentialCipher(KeyManager().load()).decrypt(
+            self._stored_url[4:], context=f"stream:{self.id}",
+        )
+
+    @url.setter
+    def url(self, value: str) -> None:
+        from .security import CredentialCipher, KeyManager
+
+        if not self.id:
+            self.id = uuid4()
+        self._stored_url = "mv1:" + CredentialCipher(KeyManager().load_or_create()).encrypt(
+            value, context=f"stream:{self.id}",
+        )
+
     transport: Mapped[str] = mapped_column(String(16), default="tcp")
     codec: Mapped[str | None] = mapped_column(String(32), nullable=True)
     width: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -171,9 +199,25 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_operator: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+
+    @property
+    def role(self) -> str:
+        return "admin" if self.is_admin else "operator" if self.is_operator else "viewer"
+
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class IntegrationKey(Base):
+    __tablename__ = "integration_keys"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4)
+    name: Mapped[str] = mapped_column(String(100))
+    digest: Mapped[str] = mapped_column(String(64), unique=True)
+    scope: Mapped[str] = mapped_column(String(20))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class WebSession(Base):

@@ -144,6 +144,7 @@ export type StreamHealth = {
   last_restart_reason?: string | null;
   decoded_frames: number;
   dropped_frames: number;
+  decoder_selected?: string | null;
 };
 
 export type RendererFeature = 'labels' | 'manual_crop' | 'opacity' | 'z_order' | 'audio' | 'native_size' | 'portrait' | 'multiple_outputs' | 'background' | 'borders' | 'output_selection' | 'refresh_rate' | 'prevent_blanking';
@@ -157,10 +158,11 @@ export type RendererCapabilities = {
 };
 
 export type RendererStatus = {
+  pending_changes?: boolean;
   backend?: string;
   state: string;
   sink?: string;
-  output?: { width: number; height: number };
+  output?: { width: number; height: number; fps?: number };
   uptime_seconds?: number;
   streams: Record<string, StreamHealth>;
   active_layout_id?: string | null;
@@ -175,6 +177,8 @@ export type LayoutApplyResult = { layout: Layout; renderer: RendererStatus };
 
 export type RendererConfig = {
   selected: 'auto' | 'gstreamer' | 'omxplayer';
+  decoder_mode?: 'auto' | 'hardware' | 'software';
+  output_fps?: number;
   options: Array<{ name: string; available: boolean; reason: string | null }>;
   can_change?: boolean;
   restart_requested?: boolean;
@@ -203,7 +207,7 @@ export type SystemStatus = {
 };
 
 export type AuthState = {
-  user: { id: string; username: string; is_admin: boolean };
+  user: { id: string; username: string; is_admin: boolean; role?: string };
   csrf_token: string;
   expires_at: string;
   renderer_restart_requested?: boolean;

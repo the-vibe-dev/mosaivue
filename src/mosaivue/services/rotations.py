@@ -28,7 +28,7 @@ class RotationService:
         return group
 
     def update(self, group_id: str, payload: RotationGroupIn) -> RotationGroup:
-        self._validate_cameras(payload)
+        self._validate_cameras(payload, group_id)
         group = self.get(group_id)
         for key, value in payload.model_dump(mode="json").items():
             setattr(group, key, value)
@@ -41,7 +41,7 @@ class RotationService:
             select(Layout.name, LayoutRevision.data).join(
                 LayoutRevision,
                 (LayoutRevision.layout_id == Layout.id)
-                & (LayoutRevision.revision == Layout.current_revision),
+                & ((LayoutRevision.revision == Layout.current_revision) | (Layout.active & (LayoutRevision.status == "active"))),
             )
         )
         used_by = [
@@ -52,7 +52,12 @@ class RotationService:
             raise ValueError(f"Rotation group is used by layouts: {', '.join(used_by)}")
         self.db.delete(group)
 
-    def _validate_cameras(self, payload: RotationGroupIn) -> None:
+    def _validate_cameras(self, payload: RotationGroupIn, group_id: str | None = None) -> None:
+        if payload.rotate_together_group and self.db.scalar(select(RotationGroup.id).where(
+            RotationGroup.rotate_together_group == payload.rotate_together_group,
+            RotationGroup.id != group_id, RotationGroup.interval_seconds != payload.interval_seconds,
+        )):
+            raise ValueError("Synchronized groups must have equal intervals")
         available = set(self.db.scalars(select(Camera.id)))
         missing = [entry.camera_id for entry in payload.camera_entries if entry.camera_id not in available]
         if missing:

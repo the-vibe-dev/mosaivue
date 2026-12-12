@@ -15,7 +15,7 @@ LOGGER = logging.getLogger(__name__)
 RPC_MESSAGE_LIMIT = 1024 * 1024
 MUTATING_ACTIONS = {
     "apply_layout", "focus_camera", "restore_layout", "restart_stream",
-    "rotation_next", "rotation_previous",
+    "rotation_next", "rotation_previous", "playlist_control",
 }
 
 

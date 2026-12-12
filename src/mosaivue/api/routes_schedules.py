@@ -69,10 +69,11 @@ async def update_schedule(
 
 
 @router.delete("/{schedule_id}", status_code=204)
-def delete_schedule(schedule_id: str, db: DB, _: CSRF) -> Response:
+async def delete_schedule(schedule_id: str, request: Request, db: DB, _: CSRF) -> Response:
     item = db.get(Schedule, schedule_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Schedule not found")
     db.delete(item)
     db.commit()
+    await request.app.state.events.publish("schedule.deleted", {"id": schedule_id})
     return Response(status_code=204)

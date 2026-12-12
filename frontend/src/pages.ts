@@ -2,11 +2,14 @@ import { api, download, layoutRevisionConflict } from './api.js';
 import { renderBackup } from './backup.js';
 import { LayoutEditor } from './editor.js';
 import { renderDisplay } from './display.js';
-import { featureDescription, featureSupport, layoutDisplayState, rendererFeatures } from './display-state.js';
+import { featureDescription, featureSupport, layoutDisplayState, raspberryPiRendererHelp, rendererFeatures, rendererPerformanceFields } from './display-state.js';
+import { renderAccess } from './access.js';
+import { renderLive } from './live.js';
 import { newId } from './ids.js';
 import { bindLayoutOutputFields, layoutOutputFields, resolveLayoutOutput, type LayoutOutputEdit } from './layout-output.js';
 import { credentialEdit, filterCameras, mergeProfileEdit, rotationEntries } from './forms.js';
 import { onvifDialog } from './onvif.js';
+import { renderPlaylists } from './playlists.js';
 import { renderSchedules } from './schedules.js';
 import { gridGeometry, templateGeometry } from './templates.js';
 import { navigate } from './router.js';
@@ -42,6 +45,54 @@ function streamCounts(stream: StreamHealth): string {
   return `<span class="restart-count" title="${escapeHtml(hint)}">${stream.restart_count} restarts${switches ? ` · ${switches} switches` : ''}</span>`;
 }
 
+export async function playlistsPage(): Promise<void> {
+  cleanEditor();
+  const root = content();
+  try { await renderPlaylists(root); }
+  catch (error) { root.textContent = errorMessage(error); }
+}
+
+export async function activityPage(): Promise<void> {
+  cleanEditor();
+  const root = content();
+  root.innerHTML = pageHeader('Activity','Playback, resource use and recent actions');
+  type Sample = {timestamp:string; cpu_percent:number; available_mb:number; live:number; live_workers:number; live_limit:number};
+  type Entry = {time:string; user:string|null; action:string; details:{state?:string;camera_id?:string}};
+  try {
+    const [history,events,renderer] = await Promise.all([
+      api<Sample[]>('/health/history'), api<Entry[]>('/activity'),
+      api<{pending_changes?:boolean;operation?:{state:string;confirmed:number;expected:number}}>('/renderer/status'),
+    ]);
+    const op = renderer.operation;
+    const table = (name:string,columns:string[],rows:string[][]) => {
+      const section = document.createElement('section');
+      section.className = 'panel';
+      section.innerHTML = `<h2>${name}</h2><div class="data-table-wrap"><table class="data-table"><thead><tr>${columns.map(c=>'<th>'+c+'</th>').join('')}</tr></thead><tbody>${rows.map(row=>'<tr>'+row.map(v=>'<td>'+escapeHtml(v)+'</td>').join('')+'</tr>').join('')}</tbody></table></div>`;
+      root.append(section);
+    };
+    const summary = document.createElement('p');
+    summary.textContent = (op?.state ? `Last layout operation · ${op.state} · ${op.confirmed}/${op.expected} confirmed. ` : '') + (renderer.pending_changes ? 'Saved changes are pending.' : '');
+    root.append(summary);
+    table('Performance · latest minute samples',['Time','CPU','Available RAM','Live tiles','Browser feeds'],
+      history.reverse().filter((_,i)=>i%12===0).map(h=>[new Date(h.timestamp).toLocaleTimeString(),h.cpu_percent+'%',h.available_mb+' MiB',String(h.live),h.live_workers+' / '+h.live_limit]));
+    table('Recent activity',['Time','Account','Event','State'],events.map(e=>[new Date(e.time).toLocaleString(),e.user || 'System',e.action,[e.details.state,e.details.camera_id].filter(Boolean).join(' · ')]));
+  } catch(error) { root.textContent = errorMessage(error); }
+}
+
+export async function accessPage(): Promise<void> {
+  cleanEditor();
+  const root = content();
+  try { await renderAccess(root); }
+  catch (error) { root.textContent = errorMessage(error); }
+}
+
+export async function livePage(): Promise<void> {
+  cleanEditor();
+  const root = content();
+  try { await renderLive(root); }
+  catch (error) { root.textContent = errorMessage(error); }
+}
+
 export async function dashboardPage(): Promise<void> {
   cleanEditor();
   const root = content();
@@ -62,7 +113,7 @@ export async function dashboardPage(): Promise<void> {
     const streams = Object.values(status.renderer.streams ?? {});
     const live = streams.filter((item) => item.state === 'LIVE').length;
     const failed = streams.filter((item) => !['LIVE', 'CONNECTING'].includes(item.state)).length;
-    const displayHealthy = status.renderer.state === 'RUNNING' && failed === 0;
+    const displayHealthy = status.renderer.state === 'RUNNING' && live > 0 && live === streams.length && failed === 0;
     root.innerHTML = `
       ${pageHeader('Dashboard', 'Live health and appliance overview', `<a class="button button-primary" href="/layouts" data-route>${icon('layout')} Open layouts</a>`)}
       <section class="dashboard-hero">
@@ -271,7 +322,7 @@ async function testCamera(cameraId: string): Promise<void> {
   const dialog = openDialog({ title: 'Testing stream', body: `<div class="probe-progress"><span class="spinner"></span><p>Connecting and discovering the camera stream…</p></div>` });
   try {
     const result = await api<Record<string, unknown>>(`/cameras/${cameraId}/test`, { method: 'POST' });
-    dialog.querySelector('.modal-body')!.innerHTML = result.success ? `<div class="probe-result success">${icon('check')}<h3>Stream connected</h3><dl class="detail-list"><div><dt>Response</dt><dd>${escapeHtml(result.response_time_ms)} ms</dd></div><div><dt>Codec</dt><dd>${escapeHtml(result.codec ?? 'Unknown')}</dd></div><div><dt>Resolution</dt><dd>${result.width && result.height ? `${escapeHtml(result.width)} × ${escapeHtml(result.height)}` : 'Not reported'}</dd></div><div><dt>Frame rate</dt><dd>${escapeHtml(result.framerate ?? 'Unknown')}</dd></div></dl></div>` : `<div class="probe-result error">${icon('offline')}<h3>Connection failed</h3><p>${escapeHtml(result.error)}</p></div>`;
+    dialog.querySelector('.modal-body')!.innerHTML = result.success ? `<div class="probe-result success">${icon('check')}<h3>Stream connected</h3>${Array.isArray(result.recommendations) ? result.recommendations.map(hint=>'<p>'+escapeHtml(hint)+'</p>').join('') : ''}<dl class="detail-list"><div><dt>Response</dt><dd>${escapeHtml(result.response_time_ms)} ms</dd></div><div><dt>Codec</dt><dd>${escapeHtml(result.codec ?? 'Unknown')}</dd></div><div><dt>Resolution</dt><dd>${result.width && result.height ? `${escapeHtml(result.width)} × ${escapeHtml(result.height)}` : 'Not reported'}</dd></div><div><dt>Frame rate</dt><dd>${escapeHtml(result.framerate ?? 'Unknown')}</dd></div></dl></div>` : `<div class="probe-result error">${icon('offline')}<h3>Connection failed</h3><p>${escapeHtml(result.error)}</p></div>`;
   } catch (error) { dialog.querySelector('.modal-body')!.innerHTML = `<div class="probe-result error">${icon('offline')}<h3>Test unavailable</h3><p>${escapeHtml(errorMessage(error))}</p></div>`; }
 }
 
@@ -338,7 +389,7 @@ function createLayoutDialog(cameras: Camera[], profiles: DisplayProfile[], rende
   let readOutput: () => LayoutOutputEdit;
   const dialog = openDialog({
     title: 'Create layout',
-    body: `<div class="form-grid"><label><span>Name</span><input class="input" name="name" required placeholder="Main" /></label><label><span>Description</span><textarea class="textarea" name="description" placeholder="Primary camera wall"></textarea></label>${layoutOutputFields(initialOutput, null, profiles)}<fieldset><legend>Starting point</legend><div class="template-choice"><label><input type="radio" name="template" value="empty" checked /><span>Empty canvas</span></label>${Array.from({ length: 9 }, (_, index) => `<label><input type="radio" name="template" value="${index + 2}" /><span>${index + 2} cameras · featured first</span></label>`).join('')}${[2,3,4].map((size) => `<label><input type="radio" name="template" value="grid-${size}" /><span>${size} × ${size} even grid</span></label>`).join('')}</div></fieldset></div>`,
+    body: `<div class="form-grid"><label><span>Name</span><input class="input" name="name" required placeholder="Main" /></label><label><span>Description</span><textarea class="textarea" name="description" placeholder="Primary camera wall"></textarea></label>${layoutOutputFields(initialOutput, null, profiles)}<fieldset><legend>Starting point</legend><div class="template-choice"><label><input type="radio" name="template" value="empty" checked /><span>Empty canvas</span></label>${Array.from({ length: 15 }, (_, index) => `<label><input type="radio" name="template" value="${index + 2}" /><span>${index + 2} cameras · featured first</span></label>`).join('')}${[2,3,4].map((size) => `<label><input type="radio" name="template" value="grid-${size}" /><span>${size} × ${size} even grid</span></label>`).join('')}</div></fieldset></div>`,
     submitLabel: 'Create and edit',
     onSubmit: async (modal) => {
       const name = modal.querySelector<HTMLInputElement>('[name="name"]')!.value.trim();
@@ -359,7 +410,7 @@ function createLayoutDialog(cameras: Camera[], profiles: DisplayProfile[], rende
 function initialLayoutData(template: string, cameras: Camera[]): LayoutData {
   const grid = /^grid-([234])$/.exec(template);
   const count = Number(template);
-  const geometry = grid ? gridGeometry(Number(grid[1])) : Number.isInteger(count) && count >= 2 && count <= 10 ? templateGeometry(count) : [];
+  const geometry = grid ? gridGeometry(Number(grid[1])) : Number.isInteger(count) && count >= 2 && count <= 16 ? templateGeometry(count) : [];
   return { schema_version: 1, background: '#05080c', output_width: 1920, output_height: 1080, grid_columns: 12, grid_rows: 12, slots: geometry.map(([x,y,width,height], index) => {
     const camera = cameras.filter((item) => item.enabled)[index];
     return { id: newId(), name: camera?.name ?? `Slot ${index+1}`, type: camera ? 'fixed' : 'empty', x,y,width,height,z_index:0,enabled:true,camera_id:camera?.id ?? null,rotation_group_id:null,selected_camera_id:null,stream_profile_id:null,stream_selection:'automatic',aspect_mode:'cover',crop:{top:0,right:0,bottom:0,left:0},background:'#090d12',border:'#27313c',border_width:0,label:camera?.name ?? `Slot ${index+1}`,title_position:'bottom-left',muted:true,locked:false,opacity:1,pixel_override:null };
@@ -418,6 +469,7 @@ function rotationDialog(group: RotationGroup | null, cameras: Camera[], refresh:
   ];
   const dialog = openDialog({ title: group ? `Edit ${group.name}` : 'New rotation group', wide: true, submitLabel: group ? 'Save group' : 'Create group', body: `<div class="form-grid two">
     <label><span>Name</span><input class="input" name="name" value="${escapeHtml(group?.name ?? '')}" required maxlength="255" /></label>
+    <label><span>Sync group (optional)</span><input class="input" name="sync" maxlength="100" value="${escapeHtml(group?.rotate_together_group ?? '')}" placeholder="Use the same interval and group"></label>
     <label><span>Interval seconds</span><input class="input" type="number" min="2" max="86400" name="interval" value="${group?.interval_seconds ?? 15}" required /></label>
     <label><span>Order</span><select class="select" name="order">${['sequential','reverse','random','weighted'].map((value) => `<option value="${value}" ${group?.order_mode === value ? 'selected' : ''}>${value}</option>`).join('')}</select></label>
     <label><span>Preload</span><select class="select" name="preconnect">${['off','next'].map((value) => `<option value="${value}" ${(group?.preconnect ?? 'off') === value ? 'selected' : ''}>${value}</option>`).join('')}</select></label>
@@ -436,7 +488,7 @@ function rotationDialog(group: RotationGroup | null, cameras: Camera[], refresh:
       if (!name || !entries.length) { toast('Name and at least one camera are required', 'warning'); return false; }
       const startPosition = Number(modal.querySelector<HTMLInputElement>('[name="start_position"]')!.value) - 1;
       if (startPosition >= entries.length) { toast('Start position must refer to a selected camera', 'warning'); return false; }
-      const payload = { name, interval_seconds: Number(modal.querySelector<HTMLInputElement>('[name="interval"]')!.value), order_mode: modal.querySelector<HTMLSelectElement>('[name="order"]')!.value, enabled: modal.querySelector<HTMLInputElement>('[name="enabled"]')!.checked, preconnect: modal.querySelector<HTMLSelectElement>('[name="preconnect"]')!.value, failure_behavior: modal.querySelector<HTMLSelectElement>('[name="failure"]')!.value, rotate_together_group: group?.rotate_together_group ?? null, start_position: startPosition, camera_entries: entries };
+      const payload = { name, interval_seconds: Number(modal.querySelector<HTMLInputElement>('[name="interval"]')!.value), order_mode: modal.querySelector<HTMLSelectElement>('[name="order"]')!.value, enabled: modal.querySelector<HTMLInputElement>('[name="enabled"]')!.checked, preconnect: modal.querySelector<HTMLSelectElement>('[name="preconnect"]')!.value, failure_behavior: modal.querySelector<HTMLSelectElement>('[name="failure"]')!.value, rotate_together_group: modal.querySelector<HTMLInputElement>('[name="sync"]')!.value.trim() || null, start_position: startPosition, camera_entries: entries };
       await api(group ? `/rotation-groups/${group.id}` : '/rotation-groups', { method: group ? 'PUT' : 'POST', body: JSON.stringify(payload) });
       toast('Rotation group saved. Reapply its layout to load all settings.', 'success'); await refresh(); return true;
     },
@@ -463,10 +515,10 @@ export async function rendererPage(): Promise<void> {
   cleanEditor(); const root=content(); root.innerHTML=pageHeader('Renderer & performance','Pipeline capabilities, stream recovery, and safe synthetic benchmarking')+skeleton(5);
   try {
     const [status, backends, rendererConfig] = await Promise.all([api<RendererStatus>('/renderer/status'), api<RendererCapabilities[]>('/renderer/backends'), api<RendererConfig>('/renderer/config')]);
-    root.innerHTML=`${pageHeader('Renderer & performance','Pipeline capabilities, stream recovery, and safe synthetic benchmarking',`<button class="button button-primary" id="run-benchmark">${icon('gauge')} Run benchmark</button>`)}<div class="renderer-overview"><section class="panel"><div class="panel-header"><div><h2>Active renderer</h2><p>Managed output with independent camera streams.</p></div>${badge(status.state,status.state==='RUNNING'?'good':'bad')}</div><dl class="detail-list"><div><dt>Backend</dt><dd>${escapeHtml(status.backend??'Unavailable')}</dd></div><div><dt>Sink</dt><dd>${escapeHtml(status.sink??'—')}</dd></div><div><dt>Output</dt><dd>${status.output?`${status.output.width} × ${status.output.height}`:'—'}</dd></div><div><dt>Uptime</dt><dd>${formatDuration(status.uptime_seconds??0)}</dd></div><div><dt>Active streams</dt><dd>${Object.keys(status.streams??{}).length}</dd></div></dl></section><section class="panel"><div class="panel-header"><div><h2>Backend availability</h2><p>Players available on this device.</p></div></div><div class="backend-list">${backends.map((backend)=>`<div><span class="backend-icon">${icon('gauge')}</span><span><strong>${escapeHtml(backend.name)}</strong><small>${escapeHtml(backend.reason??(backend.available?'Ready':'Unavailable'))}</small></span>${badge(backend.available?'Available':'Unavailable',backend.available?'good':'neutral')}</div>`).join('')}</div></section></div><section class="panel"><div class="panel-header"><div><h2>Per-stream state</h2><p>Restarts are recovery or manual actions; switches are planned camera changes. Counts reset when the renderer starts.</p></div></div><div class="health-list">${Object.values(status.streams??{}).map((stream)=>`<div class="health-row"><span class="camera-avatar">${icon('camera')}</span><div><strong>${escapeHtml(stream.slot_id)}</strong><small>${escapeHtml(stream.detail??`${stream.decoded_frames} frames decoded`)}</small></div>${badge(stream.state,stream.state==='LIVE'?'good':['CONNECTING','RECONNECTING'].includes(stream.state)?'warn':'bad')}${streamCounts(stream)}<button class="icon-button" data-restart-slot="${stream.slot_id}">${icon('refresh')}</button></div>`).join('')||emptyState('camera','No streams','Apply a layout to create renderer branches.')}</div></section><section class="panel benchmark-panel" id="benchmark-result"><div><h2>Synthetic compositor benchmark</h2><p>Uses local generated video sources. It never contacts or changes cameras.</p></div><div class="benchmark-placeholder">No benchmark run in this session.</div></section>`;
+    root.innerHTML=`${pageHeader('Renderer & performance','Pipeline capabilities, stream recovery, and safe synthetic benchmarking',`<button class="button button-primary" id="run-benchmark">${icon('gauge')} Run benchmark</button>`)}<div class="renderer-overview"><section class="panel"><div class="panel-header"><div><h2>Active renderer</h2><p>Managed output with independent camera streams.</p></div>${badge(status.state,status.state==='RUNNING'?'good':'bad')}</div><dl class="detail-list"><div><dt>Backend</dt><dd>${escapeHtml(status.backend??'Unavailable')}</dd></div><div><dt>Sink</dt><dd>${escapeHtml(status.sink??'—')}</dd></div><div><dt>Output</dt><dd>${status.output?`${status.output.width} × ${status.output.height}${status.output.fps ? ` · ${status.output.fps} FPS` : ''}`:'—'}</dd></div><div><dt>Uptime</dt><dd>${formatDuration(status.uptime_seconds??0)}</dd></div><div><dt>Active streams</dt><dd>${Object.keys(status.streams??{}).length}</dd></div></dl></section><section class="panel"><div class="panel-header"><div><h2>Backend availability</h2><p>Players available on this device.</p></div></div><div class="backend-list">${backends.map((backend)=>`<div><span class="backend-icon">${icon('gauge')}</span><span><strong>${escapeHtml(backend.name)}</strong><small>${escapeHtml(backend.reason??(backend.available?'Ready':'Unavailable'))}</small></span>${badge(backend.available?'Available':'Unavailable',backend.available?'good':'neutral')}</div>`).join('')}</div></section></div><section class="panel"><div class="panel-header"><div><h2>Per-stream state</h2><p>Restarts are recovery or manual actions; switches are planned camera changes. Counts reset when the renderer starts.</p></div></div><div class="health-list">${Object.values(status.streams??{}).map((stream)=>`<div class="health-row"><span class="camera-avatar">${icon('camera')}</span><div><strong>${escapeHtml(stream.slot_id)}</strong><small>${escapeHtml(stream.detail??`${stream.decoded_frames} frames decoded`)}</small>${stream.decoder_selected ? `<small>Decoder ${escapeHtml(stream.decoder_selected)}</small>` : ''}</div>${badge(stream.state,stream.state==='LIVE'?'good':['CONNECTING','RECONNECTING'].includes(stream.state)?'warn':'bad')}${streamCounts(stream)}<button class="icon-button" data-restart-slot="${stream.slot_id}">${icon('refresh')}</button></div>`).join('')||emptyState('camera','No streams','Apply a layout to create renderer branches.')}</div></section><section class="panel benchmark-panel" id="benchmark-result"><div><h2>Synthetic compositor benchmark</h2><p>Uses local generated video sources. It never contacts or changes cameras.</p></div><div class="benchmark-placeholder">No benchmark run in this session.</div></section>`;
     root.querySelector('.renderer-overview')?.insertAdjacentHTML('afterend', `<section class="panel capability-panel"><div class="panel-header"><div><h2>Implemented display features</h2><p>Feature support is separate from player availability. Saved compatibility settings can exist even when playback does not implement them.</p></div></div><div class="data-table-wrap"><table class="data-table capability-table"><thead><tr><th>Feature</th>${backends.map((backend) => `<th>${escapeHtml(backend.name)}${status.backend === backend.name ? ' · current' : ''}</th>`).join('')}</tr></thead><tbody>${rendererFeatures.map((feature) => `<tr><th scope="row">${feature.label}</th>${backends.map((backend) => `<td>${badge(featureDescription(backend, feature.key), featureSupport(backend, feature.key) === true ? 'good' : 'neutral')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${backends.filter((backend) => backend.limitations?.length).map((backend) => `<div class="capability-limitations"><h3>${escapeHtml(backend.name)} limitations</h3><ul>${backend.limitations!.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul></div>`).join('')}</section>`);
     const backendLabels: Record<string, string> = { auto: 'Automatic', omxplayer: 'OMXPlayer (legacy Pi)', gstreamer: 'GStreamer (modern)' };
-    root.querySelector('.renderer-overview')?.insertAdjacentHTML('beforeend', `<section class="panel"><div class="panel-header"><div><h2>Display player</h2><p>Choose the player used for HDMI output.</p></div></div><label class="backend-setting"><span>Selected player</span><select class="select" id="renderer-backend-choice" ${rendererConfig.can_change ? '' : 'disabled'}>${rendererConfig.options.map((option) => `<option value="${escapeHtml(option.name)}" ${option.name === rendererConfig.selected ? 'selected' : ''} ${!option.available ? 'disabled' : ''}>${escapeHtml(backendLabels[option.name] ?? option.name)}${option.available ? '' : ' — unavailable'}</option>`).join('')}</select></label><p class="form-help">Changing the player restarts the display and restores the active layout.</p></section>`);
+    root.querySelector('.renderer-overview')?.insertAdjacentHTML('beforeend', `<section class="panel"><div class="panel-header"><div><h2>Display player</h2><p>Choose the player used for HDMI output.</p></div></div><label class="backend-setting"><span>Selected player</span><select class="select" id="renderer-backend-choice" aria-describedby="renderer-player-help" ${rendererConfig.can_change ? '' : 'disabled'}>${rendererConfig.options.map((option) => `<option value="${escapeHtml(option.name)}" ${option.name === rendererConfig.selected ? 'selected' : ''} ${!option.available ? 'disabled' : ''}>${escapeHtml(backendLabels[option.name] ?? option.name)}${option.available ? '' : ' — unavailable'}</option>`).join('')}</select></label><p class="form-help" id="renderer-player-help">${raspberryPiRendererHelp}</p><p class="form-help">Changing the player restarts the display and restores the active layout.</p></section>`);
     root.querySelector<HTMLSelectElement>('#renderer-backend-choice')?.addEventListener('change', async (event) => {
       const select = event.currentTarget as HTMLSelectElement;
       select.disabled = true;
@@ -479,6 +531,37 @@ export async function rendererPage(): Promise<void> {
         toast(errorMessage(error), 'error');
       } finally {
         select.disabled = !rendererConfig.can_change;
+      }
+    });
+    root.querySelector('.renderer-overview')?.insertAdjacentHTML('beforeend', `
+      <section class="panel">
+        <div class="panel-header"><div><h2>GStreamer performance</h2><p>Set the decoding preference and HDMI wall frame rate.</p></div></div>
+        <form id="renderer-performance-settings">
+          <fieldset class="form-grid renderer-performance-fields" ${rendererConfig.can_change ? '' : 'disabled'}>
+            ${rendererPerformanceFields(rendererConfig)}
+            ${rendererConfig.can_change ? '<button class="button button-primary" type="submit">Save performance settings</button>' : ''}
+          </fieldset>
+        </form>
+      </section>`);
+    const performanceForm = root.querySelector<HTMLFormElement>('#renderer-performance-settings');
+    performanceForm?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!rendererConfig.can_change) return;
+      const fields = performanceForm.querySelector('fieldset')!;
+      const values = new FormData(performanceForm);
+      fields.disabled = true;
+      try {
+        const result = await api<RendererConfig>('/renderer/config', {
+          method: 'PUT',
+          body: JSON.stringify({ decoder_mode: values.get('decoder_mode'), output_fps: Number(values.get('output_fps')) }),
+        });
+        toast(result.restart_requested ? 'Display is restarting with the new settings' : 'Performance settings saved', 'success');
+        const delay = result.restart_requested ? 12000 : 0;
+        window.setTimeout(() => { if (location.pathname === '/renderer' && root.isConnected) void rendererPage(); }, delay);
+      } catch (error) {
+        toast(errorMessage(error), 'error');
+      } finally {
+        fields.disabled = false;
       }
     });
     root.querySelector('#run-benchmark')?.addEventListener('click',async()=>{const button=root.querySelector<HTMLButtonElement>('#run-benchmark')!;button.disabled=true;button.innerHTML='<span class="spinner small"></span> Running';try{const result=await api<Record<string,unknown>>('/system/benchmark?streams=6&duration=5',{method:'POST'});root.querySelector('#benchmark-result')!.innerHTML=`<div><h2>Benchmark result</h2><p>${escapeHtml(result.note)}</p></div><dl class="benchmark-metrics"><div><dt>Streams</dt><dd>${escapeHtml(result.streams)}</dd></div><div><dt>Average FPS</dt><dd>${escapeHtml(result.average_output_fps_per_stream)}</dd></div><div><dt>CPU</dt><dd>${escapeHtml(result.process_cpu_percent_average)}%</dd></div><div><dt>Memory delta</dt><dd>${formatBytes(Number(result.memory_delta_bytes))}</dd></div></dl>`;toast('Benchmark completed','success');}catch(error){toast(errorMessage(error),'error');}finally{button.disabled=false;button.innerHTML=`${icon('gauge')} Run benchmark`;}});

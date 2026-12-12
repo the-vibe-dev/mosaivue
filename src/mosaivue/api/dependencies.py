@@ -33,6 +33,29 @@ def get_cipher() -> CredentialCipher:
     return _cipher
 
 
+_VIEW_PATHS = {
+    "/auth/me", "/live", "/cameras", "/cameras/{camera_id}/preview", "/layouts",
+    "/renderer/status", "/display/profiles", "/health/history", "/rotation-groups",
+}
+_CONTROL_PATHS = {
+    "/renderer/focus", "/renderer/restore", "/layouts/{layout_id}/activate",
+    "/rotation-groups/{group_id}/pause", "/rotation-groups/{group_id}/resume",
+    "/rotation-groups/slots/{slot_id}/next", "/rotation-groups/slots/{slot_id}/previous",
+    "/playlists/{identifier}/{action}",
+}
+
+
+def allowed(request: Request, user: User) -> bool:
+    if user.is_admin:
+        return True
+    path = request.scope["route"].path.removeprefix("/api/v1")
+    if request.method == "GET":
+        return path in _VIEW_PATHS or (user.is_operator and path == "/playlists")
+    if request.method == "POST":
+        return path in {"/auth/logout", "/auth/password"} or (user.is_operator and path in _CONTROL_PATHS)
+    return False
+
+
 def require_auth(
     request: Request,
     db: DB,
@@ -43,6 +66,8 @@ def require_auth(
     session = get_session(db, mosaivue_session)
     if session is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired or invalid")
+    if not allowed(request, session.user):
+        raise HTTPException(403, "Your role does not allow this operation")
     request.state.auth = AuthContext(user=session.user, session=session)
     return request.state.auth
 

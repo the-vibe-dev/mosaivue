@@ -27,3 +27,11 @@ Read the [installation guide](install.md) before changing an existing appliance.
 The `adr/` directory records design decisions. The [release engineering report](release-engineering-report.md) records an earlier software build. Historical beta measurements remain attributed to their original builds; the candidate's changed runtime, browser and installer paths need fresh acceptance work.
 
 Detailed review reports and appliance observations are retained locally under the Git-ignored `.private-reviews/` directory. Public product documentation and build verification are linked above.
+
+## 0.2.0b1 development build
+
+- [Browser viewing, accounts and playlists](live-and-automation.md)
+- [Home Assistant, MQTT and input devices](automation.md)
+- [Encrypted appliance recovery](appliance-recovery.md)
+- [Display outputs and playback acceptance](renderer.md)
+- [Hardware qualification](hardware-test-plan.md)

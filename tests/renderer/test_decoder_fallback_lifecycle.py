@@ -32,6 +32,36 @@ def fallback_renderer():
     return renderer, runtime, callbacks
 
 
+@pytest.mark.parametrize(
+    ("mode", "rotation", "fallback", "expected"),
+    [
+        ("auto", False, False, "avdec_h264"),
+        ("hardware", False, False, "nvh264dec"),
+        ("hardware", False, True, "avdec_h264"),
+        ("hardware", True, False, "avdec_h264"),
+        ("software", False, False, "avdec_h264"),
+    ],
+)
+def test_decoder_mode_preserves_rotation_and_per_tile_fallback(mode, rotation, fallback, expected):
+    renderer, runtime, callbacks = fallback_renderer()
+    renderer._decoder_mode = mode
+    entry = renderer._decoder_policy["codecs"]["h264"]
+    entry["fixed"] = "nvh264dec" if mode == "software" else "avdec_h264"
+    entry["candidates"].append({"name": "nvh264dec", "kind": "hardware", "probe": "passed"})
+    if not fallback:
+        renderer._software_fallback_slots.clear()
+    candidates = {"nvh264dec", "avdec_h264"}
+    renderer.Gst.ElementFactory = SimpleNamespace(find=lambda name: name in candidates)
+    caps = SimpleNamespace(get_size=lambda: 1, get_structure=lambda _: SimpleNamespace(get_name=lambda: "video/x-h264"))
+    for decoder in candidates:
+        factory = SimpleNamespace(get_name=lambda decoder=decoder: decoder, get_metadata=lambda _: "Codec/Decoder/Video")
+        result = renderer._select_decoder_factory(None, None, caps, factory, rotation, "tile", runtime.source)
+        assert result == (0 if decoder == expected else 2)
+    if mode == "hardware" and fallback:
+        renderer._on_frame(None, None, "tile", runtime.source_queue)
+        assert not callbacks
+
+
 @pytest.mark.parametrize("failure", ["write_error", "not_validated"])
 def test_failed_persistence_retries_on_later_frame_without_duplicate_jobs(monkeypatch, failure):
     renderer, runtime, callbacks = fallback_renderer()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
+import math
 import os
 import re
 import threading
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 
 from ..services.decoder_policy import (
     SOFTWARE_DECODERS,
+    candidate_kind,
     codec_from_caps,
     load_decoder_policy,
     persist_fixed_decoder_fallback,
@@ -165,7 +167,9 @@ class _PreparedBranch:
 class GStreamerRenderer(RendererBackend):
     """Single-pipeline GStreamer compositor with isolated, replaceable input branches."""
 
-    def __init__(self, *, tls_ca_file: str | None = None) -> None:
+    def __init__(
+        self, *, tls_ca_file: str | None = None, decoder_mode: str = "auto", output_fps: int | None = None,
+    ) -> None:
         self.Gst, self.GLib, self.GObject = _import_gst()
         self._pipeline: Any | None = None
         self._compositor: Any | None = None
@@ -178,9 +182,13 @@ class GStreamerRenderer(RendererBackend):
         self._startup_error: BaseException | None = None
         self._slots: dict[str, _SlotRuntime] = {}
         self._health: dict[str, StreamHealth] = {}
+        self._reflow = os.getenv("MOSAIVUE_OFFLINE_REFLOW") == "1"
+        self._offline_since: dict[str, float] = {}
+        self._reflow_geometry: dict[str, Rect] = {}
+        self.fixed_output_size: tuple[int, int] | None = None
         self._output_width = 1920
         self._output_height = 1080
-        self._output_fps = _output_frame_rate(os.environ.get("MOSAIVUE_OUTPUT_FPS"))
+        self._output_fps = output_fps if output_fps is not None else _output_frame_rate(os.environ.get("MOSAIVUE_OUTPUT_FPS"))
         self._sink_name = "auto"
         self._started_at: float | None = None
         self._bus_watch_id: int | None = None
@@ -191,6 +199,7 @@ class GStreamerRenderer(RendererBackend):
         self._tls_ca_file = tls_ca_file
         self._tls_database: Any | None = None
         self._decoder_policy = load_decoder_policy()
+        self._decoder_mode = decoder_mode
         self._software_fallback_slots: set[str] = set()
         self._persisted_software_fallback_slots: set[str] = set()
         self._software_fallback_pending: dict[str, tuple[_SlotRuntime, Any, str, str]] = {}
@@ -467,6 +476,8 @@ class GStreamerRenderer(RendererBackend):
         future: concurrent.futures.Future[T] = concurrent.futures.Future()
 
         def invoke() -> bool:
+            if not future.set_running_or_notify_cancel():
+                return False
             try:
                 future.set_result(function(*args, **kwargs))
             except BaseException as exc:
@@ -474,7 +485,11 @@ class GStreamerRenderer(RendererBackend):
             return False
 
         self.GLib.idle_add(invoke)
-        return future.result(timeout=timeout)
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError:
+            future.cancel()
+            raise
 
     def add_stream(self, spec: StreamSpec) -> None:
         self._call(self._add_stream, spec)
@@ -772,19 +787,30 @@ class GStreamerRenderer(RendererBackend):
         current_source = source is None or (runtime is not None and runtime.source is source)
         if runtime is not None and current_source:
             runtime.source_codec = codec
-        selected = self._decoder_policy.get("codecs", {}).get(codec, {}).get(
-            "rotation" if is_rotation else "fixed"
-        )
-        if is_rotation and self._rotation_software_decode:
+        entry = self._decoder_policy.get("codecs", {}).get(codec, {})
+        selected = entry.get("rotation" if is_rotation else "fixed")
+        decoder_mode = getattr(self, "_decoder_mode", "auto")
+        if decoder_mode == "hardware" and not is_rotation:
+            selected = next((
+                candidate["name"] for candidate in entry.get("candidates", [])
+                if candidate["kind"] == "hardware" and candidate["probe"] == "passed"
+                and self.Gst.ElementFactory.find(candidate["name"])
+            ), selected)
+        force_software = decoder_mode == "software"
+        if force_software or (is_rotation and self._rotation_software_decode):
             available = {
                 name for name in SOFTWARE_DECODERS[codec]
                 if self.Gst.ElementFactory.find(name)
             }
-            selected = preferred_software_decoder(codec, available) or selected
+            software = preferred_software_decoder(codec, available)
+            if force_software or software:
+                selected = software
+        if force_software and candidate_kind(
+            codec, factory.get_name(), factory.get_metadata("klass") or "",
+        ) == "hardware":
+            return 2
         if not is_rotation and current_source and slot_id in getattr(self, "_software_fallback_slots", set()):
-            selected = working_software_decoder(
-                codec, self._decoder_policy.get("codecs", {}).get(codec, {})
-            ) or selected
+            selected = working_software_decoder(codec, entry) or selected
         if not isinstance(selected, str) or not self.Gst.ElementFactory.find(selected):
             return 0
         return 0 if factory.get_name() == selected else 2
@@ -907,8 +933,37 @@ class GStreamerRenderer(RendererBackend):
             runtime.selector.set_property("active-pad", runtime.selector_camera_pad)
         return False
 
+    def _refresh_reflow(self, now: float) -> None:
+        for slot in set(self._offline_since) - self._slots.keys():
+            self._offline_since.pop(slot, None)
+        for slot, health in self._health.items():
+            if health.state == HealthState.live:
+                self._offline_since.pop(slot, None)
+            else:
+                self._offline_since.setdefault(slot, now)
+        hidden = {slot for slot, since in self._offline_since.items() if now - since > 20}
+        visible = [slot for slot in self._slots if slot not in hidden]
+        geometry: dict[str, Rect] = {}
+        if hidden and visible:
+            cols = math.ceil(math.sqrt(len(visible)))
+            rows = math.ceil(len(visible) / cols)
+            for i, slot in enumerate(visible):
+                x, y = i % cols, i // cols
+                left, top = x*self._output_width//cols, y*self._output_height//rows
+                geometry[slot] = Rect(left, top, (x+1)*self._output_width//cols-left,
+                                      (y+1)*self._output_height//rows-top)
+            for slot in hidden:
+                geometry[slot] = Rect(0, 0, 1, 1)
+        previous = self._reflow_geometry
+        self._reflow_geometry = geometry
+        for slot, runtime in self._slots.items():
+            if previous.get(slot) != geometry.get(slot):
+                self._apply_geometry(runtime)
+
     def _apply_geometry(self, runtime: _SlotRuntime) -> None:
-        rect = runtime.spec.rect
+        override = getattr(self, "_reflow_geometry", {}).get(getattr(runtime.spec, "slot_id", None))
+        hidden = override is not None and override.width == override.height == 1
+        rect = runtime.spec.rect if hidden or override is None else override
         pad = runtime.compositor_pad
         for property_name, value in (
             ("xpos", rect.x),
@@ -916,7 +971,7 @@ class GStreamerRenderer(RendererBackend):
             ("width", rect.width),
             ("height", rect.height),
             ("zorder", runtime.spec.z_index),
-            ("alpha", runtime.spec.opacity),
+            ("alpha", 0.0 if hidden else runtime.spec.opacity),
         ):
             if pad.find_property(property_name):
                 pad.set_property(property_name, value)
@@ -972,6 +1027,8 @@ class GStreamerRenderer(RendererBackend):
     def _remove_stream(self, slot_id: str) -> None:
         self._cancel_prepared(slot_id)
         self._clear_software_fallback(slot_id)
+        getattr(self, "_reflow_geometry", {}).pop(slot_id, None)
+        getattr(self, "_offline_since", {}).pop(slot_id, None)
         runtime = self._slots.pop(slot_id, None)
         self._health.pop(slot_id, None)
         if runtime is None or self._pipeline is None or self._compositor is None:
@@ -1329,6 +1386,11 @@ class GStreamerRenderer(RendererBackend):
                 health.detail = "No video frames received for 8 seconds"
                 self._mark_offline(slot_id, health.detail)
                 self._schedule_reconnect(slot_id)
+        if getattr(self, "_reflow", False):
+            try:
+                self._refresh_reflow(now)
+            except Exception:
+                LOGGER.exception("Unable to update offline layout")
         return True
 
     def _try_software_after_first_frame_timeout(self, slot_id: str) -> None:
@@ -1347,7 +1409,7 @@ class GStreamerRenderer(RendererBackend):
             fallback_slots.add(slot_id)
             self._software_fallback_slots = fallback_slots
             LOGGER.warning(
-                "Fixed camera produced no first frame; trying a probed software decoder",
+                "Fixed camera decoder did not start or negotiate; trying a probed software decoder",
                 extra={"slot_id": slot_id},
             )
 
@@ -1366,7 +1428,8 @@ class GStreamerRenderer(RendererBackend):
         self, slot_id: str, runtime: _SlotRuntime, health: StreamHealth, queue: Any,
     ) -> None:
         if (
-            slot_id not in getattr(self, "_software_fallback_slots", set())
+            getattr(self, "_decoder_mode", "auto") != "auto"
+            or slot_id not in getattr(self, "_software_fallback_slots", set())
             or slot_id in getattr(self, "_persisted_software_fallback_slots", set())
         ):
             return
@@ -1547,6 +1610,9 @@ class GStreamerRenderer(RendererBackend):
                     return
                 if self._request_failover(slot_id):
                     return
+                health = self._health.get(slot_id)
+                if "not-negotiated" in reason or (health and origin == health.decoder_selected):
+                    self._try_software_after_first_frame_timeout(slot_id)
                 self._mark_offline(slot_id, error.message)
                 self._schedule_reconnect(slot_id)
             else:

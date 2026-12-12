@@ -104,7 +104,7 @@ class CameraService:
             select(Layout.name, LayoutRevision.data).join(
                 LayoutRevision,
                 (LayoutRevision.layout_id == Layout.id)
-                & (LayoutRevision.revision == Layout.current_revision),
+                & ((LayoutRevision.revision == Layout.current_revision) | (Layout.active & (LayoutRevision.status == "active"))),
             )
         )
         for name, data in current:

@@ -1,6 +1,7 @@
 """Input and public output for explicit-device ONVIF Media1 onboarding."""
 from __future__ import annotations
 
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
@@ -29,11 +30,18 @@ def validate_device_url(value: str) -> str:
 class OnvifConnection(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    media: Literal["auto", "media1", "media2"] = "auto"
     device_url: str = Field(min_length=8, max_length=2048)
     username: str = Field(default="", max_length=255)
     password: SecretStr = Field(default=SecretStr(""), max_length=2048)
 
     _validate_device_url = field_validator("device_url")(validate_device_url)
+
+
+class PtzRequest(OnvifConnection):
+    profile_token: str = Field(min_length=1, max_length=512)
+    command: Literal["presets", "goto", "left", "right", "up", "down", "in", "out", "stop"]
+    preset: str | None = Field(default=None, min_length=1, max_length=512)
 
 
 class OnvifImport(OnvifConnection):

@@ -40,7 +40,7 @@ export function displayProfilePayload(values: ProfileValues, profile?: DisplayPr
 
 export async function renderDisplay(root: HTMLElement): Promise<void> {
   const header = (): string => pageHeader('Display', 'Detected outputs and reusable render dimensions', `<button class="button button-primary" id="add-display-profile">${icon('plus')} New profile</button>`);
-  root.innerHTML = header() + skeleton(4);
+  root.innerHTML = skeleton(4);
   const refresh = async (): Promise<void> => {
     const [outputs, profiles, renderer, layouts] = await Promise.all([
       api<DisplayOutput[]>('/display/outputs'), api<DisplayProfile[]>('/display/profiles'),

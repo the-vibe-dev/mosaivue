@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -12,6 +13,7 @@ import threading
 import time
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -38,12 +40,17 @@ class _Player:
     dbus_name: str
     visible: bool = True
     retry_at: float = 0.0
+    position: int | None = None
+    position_changed: float | None = None
 
 
 class OmxPlayerRenderer(RendererBackend):
     """Legacy Raspberry Pi hardware overlay renderer, one player per tile."""
 
     def __init__(self) -> None:
+        self._overlay: subprocess.Popen | None = None
+        self._overlay_data = b""
+        self._overlay_enabled = self.labels_supported()
         self.width = 1920
         self.height = 1080
         self._players: dict[str, _Player] = {}
@@ -52,6 +59,10 @@ class OmxPlayerRenderer(RendererBackend):
         self._stop = threading.Event()
         self._monitor: threading.Thread | None = None
         self._started: float | None = None
+
+    @staticmethod
+    def labels_supported() -> bool:
+        return os.getenv("MOSAIVUE_OMX_LABELS") == "1" and bool(shutil.which("pngview"))
 
     @classmethod
     def detect(cls) -> RendererCapabilities:
@@ -65,11 +76,11 @@ class OmxPlayerRenderer(RendererBackend):
             dynamic_geometry=True,
             dynamic_source_replace=True,
             per_stream_recovery=True,
-            snapshots=False,
+            snapshots=True,
             hardware_decode=True,
-            feature_support=feature_flags("opacity", "z_order"),
+            feature_support=feature_flags("opacity", "z_order", "manual_crop", *(["labels"] if cls.labels_supported() else [])),
             limitations=[
-                "Tile labels and manual crop are not rendered.",
+                "Crop requires known source dimensions. Snapshot capture reads the camera directly. HDMI labels require the optional pngview overlay.",
                 "Opacity changes restart the affected player.",
                 "Native size uses letterbox behavior.",
                 "Playback health confirms player status, not video-frame advancement.",
@@ -116,6 +127,13 @@ class OmxPlayerRenderer(RendererBackend):
             "/usr/bin/omxplayer", "--no-keys", "--no-osd",
             "--aspect-mode", aspect, "--win", window,
         ]
+        if spec.source_width and spec.source_height and spec.crop and any(spec.crop.values()):
+            w, h = spec.source_width, spec.source_height
+            x = min(w - 1, round(w * spec.crop.get("left", 0)))
+            y = min(h - 1, round(h * spec.crop.get("top", 0)))
+            right = max(x + 1, round(w * (1 - spec.crop.get("right", 0))))
+            bottom = max(y + 1, round(h * (1 - spec.crop.get("bottom", 0))))
+            args.extend(["--crop", f"{x} {y} {right} {bottom}"])
         args.extend(["--alpha", str(alpha if alpha is not None else round(spec.opacity * 255))])
         args.extend(["--layer", str(layer if layer is not None else spec.z_index * 10)])
         # RTSPS selects TLS in libavformat; forcing RTSP-over-TCP can override it.
@@ -337,7 +355,14 @@ class OmxPlayerRenderer(RendererBackend):
                 self.replace_stream(slot_id, replace(player.spec, z_index=z_index))
 
     def snapshot(self, slot_id: str | None = None) -> bytes | None:
-        return None
+        from ..services.stream_probe import capture_thumbnail
+
+        with self._lock:
+            player = self._players.get(slot_id) if slot_id else None
+            if not player or not player.visible:
+                return None
+            source = player.spec
+        return capture_thumbnail(source.url, width=min(1920, source.rect.width), transport=source.transport)
 
     @staticmethod
     def _bus_env() -> dict[str, str]:
@@ -368,11 +393,35 @@ class OmxPlayerRenderer(RendererBackend):
         except (OSError, subprocess.TimeoutExpired):
             return False
 
+    def _position(self, player: _Player) -> int | None:
+        try:
+            result = subprocess.run(
+                ["dbus-send", "--print-reply=literal", "--session", "--reply-timeout=500",
+                 "--dest=org.mpris.MediaPlayer2.omxplayer." + player.dbus_name,
+                 "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Position"],
+                capture_output=True, timeout=1, env=self._bus_env(), check=False,
+            )
+            if result.returncode == 0:
+                return int(result.stdout.split()[-1])
+        except (OSError, subprocess.TimeoutExpired, IndexError, ValueError):
+            pass
+        return None
+
     def _watch(self) -> None:
         while not self._stop.wait(3):
             with self._lock:
-                for slot_id, player in list(self._players.items()):
-                    if not player.visible:
+                players = list(self._players.items())
+            for slot_id, player in players:
+                if not player.visible:
+                    continue
+                try:
+                    playing = player.process.poll() is None and self._playback_status(player)
+                    position = self._position(player) if playing else None
+                except Exception:
+                    LOGGER.warning("Playback status unavailable for tile %s", slot_id)
+                    playing, position = False, None
+                with self._lock:
+                    if self._players.get(slot_id) is not player or not player.visible:
                         continue
                     try:
                         now = time.monotonic()
@@ -380,9 +429,21 @@ class OmxPlayerRenderer(RendererBackend):
                             if now >= player.retry_at:
                                 self._recover_player(slot_id, player, "Player exited", now)
                             continue
-                        if self._playback_status(player):
+                        if playing:
+                            if position is not None:
+                                if position != player.position:
+                                    if player.position is not None:
+                                        player.position_changed = now
+                                    player.position = position
+                                elif player.position_changed is not None and now - player.position_changed > 30:
+                                    if now >= player.retry_at:
+                                        self._recover_player(slot_id, player, "Playback position stalled for 30 seconds", now)
+                                    continue
                             player.health.state = HealthState.live
-                            player.health.detail = "Playback confirmed by OMXPlayer"
+                            player.health.detail = (
+                                "Playback position observed" if position is not None
+                                else "Player reports playing; progress unavailable"
+                            )
                             player.health.last_frame_monotonic = now
                             player.health.reconnect_backoff_seconds = 1.0
                             player.retry_at = 0.0
@@ -402,6 +463,53 @@ class OmxPlayerRenderer(RendererBackend):
                         LOGGER.warning(
                             "OMXPlayer monitor failed for slot %s (%s)", slot_id, type(exc).__name__
                         )
+
+            if self._overlay_enabled and not self._stop.is_set():
+                try:
+                    self._refresh_labels()
+                except (OSError, subprocess.SubprocessError):
+                    LOGGER.warning("Label overlay unavailable, continuing without it")
+                    self._overlay_enabled = False
+                    self._stop_overlay()
+
+    def _stop_overlay(self) -> None:
+        if self._overlay is not None:
+            self._overlay.terminate()
+            try:
+                self._overlay.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self._overlay.kill()
+                self._overlay.wait(timeout=1)
+            self._overlay = None
+
+    def _refresh_labels(self) -> None:
+        with self._lock:
+            labels = []
+            for player in sorted(self._players.values(), key=lambda item: item.spec.z_index):
+                spec = player.spec
+                if not player.visible or not spec.label or spec.title_position == "none":
+                    continue
+                rect = spec.rect
+                name = spec.label if player.health.state == HealthState.live else f"{spec.label} · {player.health.state.value}"
+                labels.append((rect.x, rect.y, rect.width, rect.height, name, spec.title_position))
+            payload = json.dumps([self.width, self.height, labels]).encode()
+        if not labels:
+            self._stop_overlay()
+            return
+        if self._overlay and self._overlay.poll() is None and self._overlay_data == payload:
+            return
+        if not hasattr(self, "_label_dir"):
+            self._label_dir = tempfile.TemporaryDirectory(prefix="mosaivue-labels-")
+        directory = self._label_dir.name
+        image = str(Path(directory) / "labels.png")
+        subprocess.run(["/usr/bin/python3", str(Path(__file__).with_name("overlay_worker.py")), image],
+                       timeout=5, check=True, input=payload, stderr=subprocess.DEVNULL)
+        if self._stop.is_set():
+            return
+        self._stop_overlay()
+        self._overlay = subprocess.Popen(["pngview", "-b", "0", "-l", "30000", "-x", "0", "-y", "0", image],
+                                         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._overlay_data = payload
 
     def _recover_player(self, slot_id: str, player: _Player, reason: str, now: float) -> None:
         delay = min(60.0, max(1.0, player.health.reconnect_backoff_seconds))
@@ -459,3 +567,7 @@ class OmxPlayerRenderer(RendererBackend):
             self._monitor.join(timeout=5)
             if not self._monitor.is_alive():
                 self._monitor = None
+        self._stop_overlay()
+        if hasattr(self, "_label_dir"):
+            self._label_dir.cleanup()
+            del self._label_dir

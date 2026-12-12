@@ -145,6 +145,8 @@ def test_renderer_choice_in_setup_and_dashboard_api(tmp_path: Path, monkeypatch)
                 "username": "admin",
                 "password": "This is a test password 123!",
                 "renderer_backend": "omxplayer",
+                "decoder_mode": "hardware",
+                "output_fps": 15,
             },
         )
         assert setup.status_code == 201
@@ -152,12 +154,23 @@ def test_renderer_choice_in_setup_and_dashboard_api(tmp_path: Path, monkeypatch)
         csrf = {"X-CSRF-Token": setup.json()["csrf_token"]}
         current = client.get("/api/v1/renderer/config")
         assert current.json()["selected"] == "omxplayer"
+        assert current.json()["decoder_mode"] == "hardware"
+        assert current.json()["output_fps"] == 15
         changed = client.put(
             "/api/v1/renderer/config", headers=csrf, json={"renderer_backend": "gstreamer"}
         )
         assert changed.status_code == 200
         assert changed.json()["selected"] == "gstreamer"
+        assert changed.json()["output_fps"] == 15
         assert config.load_settings().renderer_backend == "gstreamer"
+        performance = client.put(
+            "/api/v1/renderer/config", headers=csrf, json={"decoder_mode": "software", "output_fps": 12}
+        )
+        assert performance.status_code == 200
+        assert performance.json()["selected"] == "gstreamer"
+        assert performance.json()["decoder_mode"] == "software"
+        assert config.load_settings().output_fps == 12
+        assert client.put("/api/v1/renderer/config", headers=csrf, json={"output_fps": 0}).status_code == 422
         assert client.put(
             "/api/v1/renderer/config", json={"renderer_backend": "omxplayer"}
         ).status_code == 403

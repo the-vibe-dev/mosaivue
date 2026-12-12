@@ -17,8 +17,8 @@ def normalized_to_pixels(slot: dict[str, Any], output_width: int, output_height:
     else:
         x = round(float(slot["x"]) * output_width)
         y = round(float(slot["y"]) * output_height)
-        width = round(float(slot["width"]) * output_width)
-        height = round(float(slot["height"]) * output_height)
+        width = round((float(slot["x"]) + float(slot["width"])) * output_width) - x
+        height = round((float(slot["y"]) + float(slot["height"])) * output_height) - y
     # Rounding a tiny edge tile can put its origin exactly at the output size.
     # Pixel overrides also need clipping when a saved layout uses a smaller display.
     x = min(max(0, x), output_width - 1)

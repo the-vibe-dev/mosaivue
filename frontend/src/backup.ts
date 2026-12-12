@@ -32,7 +32,7 @@ export function restoreWarning(result: RestoreResult): string | null {
 export async function renderBackup(root: HTMLElement): Promise<void> {
   root.innerHTML = `${pageHeader('Backup & restore', 'Configuration exports, encrypted credentials, and validated imports')}
     <div class="backup-grid">
-      <section class="panel backup-card"><span class="large-icon">${icon('download')}</span><h2>Sanitized export</h2><p>Download cameras, layouts, schedules, and settings without saved passwords.</p><button class="button button-primary" id="export-config">Download JSON</button></section>
+      <section class="panel backup-card"><span class="large-icon">${icon('download')}</span><h2>Sanitized export</h2><p>Download cameras, layouts, schedules, and settings without stream URLs or saved passwords. Use an encrypted backup for a complete restore.</p><button class="button button-primary" id="export-config">Download JSON</button></section>
       <section class="panel backup-card"><span class="large-icon">${icon('lock')}</span><h2>Encrypted configuration backup</h2><p>Includes camera credentials inside an AES-GCM encrypted archive protected by your passphrase.</p><button class="button button-secondary" id="encrypted-backup">Create encrypted backup</button></section>
       <section class="panel backup-card"><span class="large-icon">${icon('upload')}</span><h2>Restore or merge</h2><p>Import a JSON export, ZIP backup, or encrypted archive. Merge updates matching objects and preserves other existing data.</p><button class="button button-ghost" id="restore-backup">Choose configuration</button><input type="file" id="restore-file" hidden accept=".json,.zip,.cwbackup,application/json" /></section>
     </div><p class="form-help">Configuration backups do not include operating-system files, user accounts, or appliance installation settings. Keep the appliance's master key and installation configuration in your separate system backup.</p>`;
@@ -58,9 +58,10 @@ export async function renderBackup(root: HTMLElement): Promise<void> {
     if (!file) return;
     fileInput.value = '';
     const isJson = file.name.toLowerCase().endsWith('.json');
-    openDialog({ title: isJson ? 'Import JSON configuration' : 'Restore configuration archive', body: `<p>Selected: <strong>${escapeHtml(file.name)}</strong></p>
-      ${isJson ? '<p class="form-help">Sanitized exports omit saved passwords. Existing credentials are retained in merge mode; newly imported cameras may need their credentials entered.</p>' : '<label><span>Passphrase, if encrypted</span><input class="input" type="password" name="passphrase" /></label>'}
+    const modal = openDialog({ title: isJson ? 'Import JSON configuration' : 'Restore configuration archive', body: `<p>Selected: <strong>${escapeHtml(file.name)}</strong></p>
+      ${isJson ? '<p class="form-help">Sanitized exports omit stream URLs and passwords. Merge preserves matching sources. New cameras stay disabled until you enter their sources and enable them.</p>' : '<label><span>Passphrase, if encrypted</span><input class="input" type="password" name="passphrase" /></label>'}
       <fieldset class="restore-mode"><legend>Import mode</legend><label class="checkbox-row"><input type="radio" name="mode" value="merge" checked /><span>Merge: update matching objects and keep other existing data</span></label><label class="checkbox-row"><input type="radio" name="mode" value="replace" /><span>Replace: remove existing cameras, groups, layouts, profiles, schedules, and stored settings before importing</span></label></fieldset>
+      ${isJson ? '<button type="button" class="button button-secondary" id="validate-only">Check without importing</button><p role="status" id="validation-result"></p>' : ''}
       <p class="form-help">The server validates the complete configuration before committing it. A restored active wall may restart display streams and end camera focus.</p>`, submitLabel: 'Validate and import', onSubmit: async (dialog) => {
       const merge = dialog.querySelector<HTMLInputElement>('[name="mode"]:checked')!.value === 'merge';
       if (!merge && !confirm('Replace the existing configuration? Cameras, groups, layouts, display profiles, schedules, and stored settings will be removed. Keep a backup before continuing.')) return false;
@@ -75,5 +76,19 @@ export async function renderBackup(root: HTMLElement): Promise<void> {
       message.innerHTML = `<h2>${warning ? 'Configuration imported; display needs attention' : 'Configuration imported'}</h2><p>${count} objects imported.</p>${warning ? `<p>${escapeHtml(warning)}</p><a class="button button-secondary" href="/renderer" data-route>Open renderer</a>` : ''}`;
       root.append(message); return true;
     } });
+    const check = modal.querySelector<HTMLButtonElement>('#validate-only');
+    if (check) check.onclick = async () => {
+      const status = modal.querySelector<HTMLElement>('#validation-result')!;
+      const merge = modal.querySelector<HTMLInputElement>('[name="mode"]:checked')!.value === 'merge';
+      check.disabled = true;
+      status.textContent = 'Checking…';
+      try {
+        const request = await buildRestoreRequest(file,merge,'');
+        const result = await api<RestoreResult>('/backup/validate',request.options);
+        const count = Object.values(result.imported).reduce((a,b) => a+b,0);
+        status.textContent = (merge ? 'Merge' : 'Replace') + ' validated for ' + count + ' objects. Nothing was imported.';
+      } catch (error) { status.textContent = errorMessage(error); }
+      finally { check.disabled = false; }
+    };
   });
 }

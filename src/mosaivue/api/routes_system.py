@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from .. import __version__
 from ..config import load_settings
 from ..models import Camera, Layout, RotationGroup
+from ..renderer.acceptance import saved_generation
 from ..renderer.rpc import RendererRPCError
 from ..schemas import LayoutData
 from ..services.benchmark import BenchmarkUnavailable, synthetic_benchmark
@@ -27,6 +28,9 @@ async def system_status(request: Request, db: DB, _: Auth) -> dict[str, object]:
         renderer = await request.app.state.renderer.call("status")
     except RendererRPCError as exc:
         renderer = {"state": "UNAVAILABLE", "error": str(exc), "streams": {}}
+    if renderer.get("active_layout_id") and renderer.get("applied_generation"):
+        renderer["saved_generation"] = saved_generation(db, str(renderer["active_layout_id"]))
+        renderer["pending_changes"] = renderer["saved_generation"] != renderer["applied_generation"]
     streams = renderer.get("streams", {}) if isinstance(renderer, dict) else {}
     failed = 0
     if isinstance(streams, dict):
@@ -35,6 +39,7 @@ async def system_status(request: Request, db: DB, _: Auth) -> dict[str, object]:
             for item in streams.values()
             if isinstance(item, dict) and item.get("state") not in {"LIVE", "CONNECTING"}
         )
+    settings = load_settings()
     return {
         "version": __version__,
         "time": datetime.now(UTC).isoformat(),
@@ -48,9 +53,9 @@ async def system_status(request: Request, db: DB, _: Auth) -> dict[str, object]:
         },
         "renderer": renderer,
         "settings": {
-            "bind": load_settings().bind,
-            "port": load_settings().port,
-            "profile": load_settings().profile,
+            "bind": settings.bind,
+            "port": settings.port,
+            "profile": settings.profile,
         },
     }
 
@@ -100,12 +105,17 @@ async def benchmark(
 def optimize(_: Auth) -> dict[str, object]:
     capabilities = detect_capabilities()
     sink = capabilities.get("recommended_sink")
-    decoders = capabilities.get("gstreamer", {}).get("decoders", [])
+    policy = capabilities.get("gstreamer", {}).get("decoder_policy", {})
+    decoders = sorted({
+        item["name"] for entry in policy.get("codecs", {}).values()
+        for item in entry.get("candidates", [])
+        if item.get("kind") == "hardware" and item.get("probe") == "passed"
+    })
     return {
         "recommended_profile": capabilities.get("recommended_profile"),
         "renderer_backend": capabilities.get("recommended_backend"),
         "renderer_sink": sink,
-        "hardware_decoders": [name for name in decoders if str(name).startswith("v4l2")],
+        "hardware_decoders": decoders,
         "apply_automatically": False,
         "reason": "Recommendations are based on detected local capabilities; camera settings are never changed.",
     }

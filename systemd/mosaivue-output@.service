@@ -1,0 +1,54 @@
+[Unit]
+Description=Mosaivue secondary X11 display %i
+Documentation=file:/opt/mosaivue/current/docs/renderer.md
+After=network-online.target systemd-udev-settle.service
+Wants=network-online.target
+PartOf=mosaivue-renderer.service
+After=mosaivue-renderer.service
+
+[Service]
+Type=simple
+User=mosaivue
+Group=mosaivue
+SupplementaryGroups=video render
+Environment=PYTHONUNBUFFERED=1
+Environment=MOSAIVUE_CONFIG=/etc/mosaivue/config.json
+Environment=MOSAIVUE_DATA_DIR=/var/lib/mosaivue
+Environment=MOSAIVUE_CONFIG_DIR=/etc/mosaivue
+Environment=MOSAIVUE_CACHE_DIR=/var/cache/mosaivue
+Environment=MOSAIVUE_LOG_DIR=/var/log/mosaivue
+EnvironmentFile=/etc/mosaivue/output-%i.env
+Environment=MOSAIVUE_OUTPUT_INSTANCE=%i
+Environment=MOSAIVUE_RENDERER_SINK=ximagesink
+Environment=MOSAIVUE_RUN_DIR=/run/mosaivue-output-%i
+Environment=GST_DEBUG_NO_COLOR=1
+RuntimeDirectory=mosaivue-output-%i
+RuntimeDirectoryMode=0750
+ExecStart=/opt/mosaivue/current/.venv/bin/mosaivue-renderer
+Restart=always
+RestartSec=2
+TimeoutStartSec=45
+TimeoutStopSec=15
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=false
+LockPersonality=true
+MemoryDenyWriteExecute=false
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+DeviceAllow=char-video4linux rw
+DeviceAllow=/dev/fb0 rw
+DeviceAllow=/dev/vchiq rw
+DeviceAllow=/dev/vcio rw
+DeviceAllow=/dev/vcsm-cma rw
+ReadWritePaths=/var/lib/mosaivue /var/cache/mosaivue /var/log/mosaivue /run/mosaivue-output-%i
+
+[Install]
+WantedBy=multi-user.target

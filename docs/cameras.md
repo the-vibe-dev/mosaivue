@@ -1,6 +1,6 @@
 # Cameras and stream profiles
 
-A camera is entered once and reused across layouts and rotation groups. Its profiles can represent main, medium and low-resolution substreams. This guide describes the **0.1.0b3 review candidate**.
+A camera is entered once and reused across layouts and rotation groups. Its profiles can represent main, medium and low-resolution substreams. This guide describes the **0.2.0b1 development build**.
 
 ## Manual RTSP setup
 
@@ -12,7 +12,7 @@ Use a camera/NVR account with only the access required to view the selected stre
 
 ## Import from a known ONVIF endpoint
 
-The candidate adds **ONVIF Media1 profile onboarding**:
+Use **ONVIF Media1 or Media2 onboarding** for cameras that expose a device service.
 
 1. Enable ONVIF on the camera if required by its vendor, and obtain its device-service URL and credentials.
 2. Open **Cameras → Import ONVIF**. Enter the complete HTTP(S) device-service URL, such as `http://192.0.2.10/onvif/device_service`, and the credentials in their separate fields.
@@ -24,7 +24,13 @@ Inspection uses `GetCapabilities` and `GetProfiles`; import resolves each select
 
 This workflow requires administrator authentication and CSRF protection. It supports WS-Security UsernameToken and the implemented HTTP Digest/Basic challenge paths, with bounded responses, timeouts and a maximum of 32 advertised profiles. Camera time synchronization can affect authentication. Redirects are rejected; use the final device-service URL.
 
-**Scope:** enter a known device endpoint. Multicast WS-Discovery, Media2, PTZ control and full ONVIF conformance are not implemented. Advertised service and stream hosts must match the supplied host; a hostname/IP alias can require using the advertised address or manual RTSP setup. An HTTPS device endpoint cannot downgrade its advertised media service to HTTP. Real-camera interoperability for this candidate remains to be qualified.
+**Listen for cameras** listens for ONVIF WS-Discovery Hello messages on the local IPv4 multicast interface for six seconds. Only matching sender addresses are offered. A camera that does not announce during that interval needs a manually entered URL. Confirm the address before supplying credentials.
+
+Automatic mode checks Media1 first and uses Media2 if the device returns no Media1 endpoint. Select Media2 explicitly if a camera rejects the Media1 request. Advertised service and stream hosts must match the supplied host. An HTTPS device endpoint cannot downgrade its advertised media service to HTTP.
+
+The experimental PTZ section appears after profile inspection. The first checked profile is used for small relative pan, tilt and zoom steps, Stop, preset listing and preset recall. Use it only when you intend to move the camera. Protocol tests use simulated responses. Real PTZ hardware and multi-vendor compatibility remain unverified. The implementation is not ONVIF certified.
+
+**Test stream** suggests a compatible H.264 profile or lower-resolution and lower-frame-rate substreams based on reported stream metadata. These suggestions leave encoder settings unchanged.
 
 ## Profile selection and editing
 

@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import time
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -14,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from ..models import Camera, DisplayProfile, Layout, LayoutRevision, RotationGroup
 from ..security import CredentialCipher
 from ..services.cameras import CameraService
+from .acceptance import confirmed, generation, saved_generation
 from .base import Rect, RendererBackend, StreamSpec
 from .geometry import choose_stream_profile, normalized_to_pixels
 
@@ -34,6 +37,7 @@ class RendererController:
         session_factory: sessionmaker[Session],
         cipher: CredentialCipher,
         *,
+        acceptance_timeout: float = 0,
         output_width: int = 1920,
         output_height: int = 1080,
     ) -> None:
@@ -52,8 +56,13 @@ class RendererController:
         self.rotation_paused: set[str] = set()
         self.rotation_failures: dict[str, int] = {}
         self.focused = False
+        self.schedule_active = False
         self.focus_restore_task: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
+        self.acceptance_timeout = acceptance_timeout
+        self.applied_generation: str | None = None
+        self.operation: dict[str, Any] = {}
+        self.sync_epochs: dict[str, float] = {}
 
     async def apply_layout(
         self, layout_id: str, revision: int | None = None, *, revision_id: str | None = None,
@@ -75,16 +84,21 @@ class RendererController:
                 if revision_id is not None and layout_revision.id != revision_id:
                     raise ValueError("Layout revision identity changed; reload the saved layout before applying")
                 selected_revision_id = layout_revision.id
+                target = generation(db, layout, layout_revision)
                 profile = db.get(DisplayProfile, layout.display_profile_id) if layout.display_profile_id else None
                 target_width = profile.width if profile else layout_revision.data.get("output_width")
                 target_height = profile.height if profile else layout_revision.data.get("output_height")
                 target_width = int(target_width or self.output_width)
                 target_height = int(target_height or self.output_height)
+                if fixed := getattr(self.backend, "fixed_output_size", None):
+                    target_width, target_height = fixed
                 desired, rotation_slots, cursors = self._specs_for_layout(
                     db, layout_revision.data, target_width, target_height
                 )
 
-            self._apply_transaction(desired, target_width, target_height)
+            await self._accept(desired, target_width, target_height, layout_id, revision_number, target)
+            self.applied_generation = target
+            self.sync_epochs.clear()
             self._cancel_focus_restore()
             self._cancel_rotations()
             self.rotation_cursors = defaultdict(RotationCursor, cursors)
@@ -97,6 +111,44 @@ class RendererController:
                     self._rotation_loop(slot_id, group_id), name=f"rotation-{slot_id}"
                 )
             return self.status()
+
+    async def _accept(self, desired: dict[str, StreamSpec], target_width: int, target_height: int,
+                      layout_id: str | None = None, revision_number: int | None = None,
+                      target: str | None = None) -> None:
+        previous = deepcopy(self.current_specs)
+        size = self.output_width, self.output_height
+        self.operation = {"id": str(uuid4()), "layout_id": layout_id, "state": "applying",
+                          "expected": len(desired), "confirmed": 0, "timeout": self.acceptance_timeout}
+        try:
+            self._apply_transaction(desired, target_width, target_height)
+        except Exception:
+            self.operation["state"] = "failed"
+            raise
+        if self.acceptance_timeout:
+            self.operation["state"] = "waiting"
+            deadline = time.monotonic() + self.acceptance_timeout
+            try:
+                while True:
+                    self.operation["confirmed"] = confirmed(self.backend.health(), desired)
+                    if self.operation["confirmed"] == len(desired):
+                        break
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Wall did not confirm all expected streams in time")
+                    await asyncio.sleep(0.25)
+                if layout_id:
+                    with self.session_factory() as db:
+                        if saved_generation(db, layout_id, revision_number) != target:
+                            raise ValueError("Wall configuration changed during activation")
+            except (Exception, asyncio.CancelledError):
+                self.operation["state"] = "restoring"
+                try:
+                    self._apply_transaction(previous, *size)
+                except Exception:
+                    self.operation["state"] = "rollback_failed"
+                    raise
+                self.operation["state"] = "rolled_back"
+                raise
+        self.operation["state"] = "accepted" if self.acceptance_timeout else "started"
 
     def _specs_for_layout(
         self, db: Session, data: dict[str, Any], width: int, height: int
@@ -253,6 +305,7 @@ class RendererController:
                     with self.session_factory() as db:
                         group = db.get(RotationGroup, group_id)
                         interval = group.interval_seconds if group else 15
+                        sync = getattr(group, "rotate_together_group", None)
                 except Exception:
                     self.rotation_failures[slot_id] = self.rotation_failures.get(slot_id, 0) + 1
                     LOGGER.exception(
@@ -272,7 +325,13 @@ class RendererController:
                 preparing_seconds = asyncio.get_running_loop().time() - preparing_started
                 # The interval is the time between camera changes. A switch
                 # and includes time spent preparing the next decoder.
-                await asyncio.sleep(max(1.0, interval - previous_switch_seconds - preparing_seconds))
+                if sync:
+                    # Equal intervals share the same wall clock boundary, even
+                    # when one group spends longer preparing a decoder.
+                    elapsed = asyncio.get_running_loop().time() - self.sync_epochs.setdefault(sync, preparing_started)
+                    await asyncio.sleep(interval - elapsed % interval)
+                else:
+                    await asyncio.sleep(max(1.0, interval - previous_switch_seconds - preparing_seconds))
                 if group_id in self.rotation_paused:
                     await asyncio.to_thread(self.backend.cancel_prepared, slot_id)
                     previous_switch_seconds = 0.0
@@ -468,7 +527,7 @@ class RendererController:
                     source_width=profile.width,
                     source_height=profile.height,
                 )
-            self._apply_transaction({"__focus__": spec}, self.output_width, self.output_height)
+            await self._accept({"__focus__": spec}, self.output_width, self.output_height)
             self._cancel_focus_restore()
             self._cancel_rotations()
             self.focused = True
@@ -520,6 +579,9 @@ class RendererController:
                 stream["detail"] = f"Rotation stalled: {failures} scheduled changes missed; active camera is still playing"
         status.update(
             {
+                "expected_streams": len(self.current_specs),
+                "operation": dict(self.operation),
+                "applied_generation": self.applied_generation,
                 "active_layout_id": self.active_layout_id,
                 "active_revision": self.active_revision,
                 "active_revision_id": self.active_revision_id,

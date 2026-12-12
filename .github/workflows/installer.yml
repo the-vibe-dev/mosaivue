@@ -1,0 +1,39 @@
+name: Disposable installer tests
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'installer/**'
+      - 'install.sh'
+      - 'migrations/**'
+      - 'pyproject.toml'
+      - 'scripts/test-installed-upgrade.sh'
+      - '.github/workflows/installer.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['debian:bookworm', 'debian:trixie', 'ubuntu:24.04']
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install packages and exercise failed and successful upgrade paths
+        run: |
+          git archive HEAD | docker run -i --rm -e DEBIAN_FRONTEND=noninteractive ${{ matrix.image }} bash -ec '
+            mkdir /work
+            cd /work
+            tar xf -
+            touch /.mosaivue-install-test
+            apt-get update
+            apt-get install -y --no-install-recommends systemd udev ca-certificates
+            bash installer/install-local.sh --non-interactive --no-start --bind 127.0.0.1 >/tmp/install.log 2>&1
+            bash scripts/test-installed-upgrade.sh
+          '

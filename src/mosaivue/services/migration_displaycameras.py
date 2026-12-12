@@ -137,6 +137,8 @@ def build_plan(paths: list[Path], *, default_width: int = 1920, default_height: 
         layout_sources = [(paths[0], merged)]
     camera_ids = [f"import-camera-{index}" for index in range(len(plan.cameras))]
     for source_path, data in layout_sources:
+        if str(data.get("rotate", merged.get("rotate", ""))).lower() in {"true", "yes", "1"}:
+            plan.warnings.append(f"{source_path.name}: legacy rotation requires a rotation group or playlist; only visible fixed positions will be imported")
         rectangles = _find_array(data, ("window_positions", "positions", "rectangles", "windows"))
         if not rectangles:
             for value in data.values():

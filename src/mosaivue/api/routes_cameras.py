@@ -43,12 +43,18 @@ def _work_key(
 @router.get("", response_model=list[CameraOut])
 def list_cameras(
     db: DB,
-    _: Auth,
+    auth: Auth,
     search: str | None = None,
     tag: str | None = None,
 ) -> list[CameraOut]:
     service = _service(db)
-    return [service.output(camera) for camera in service.list(search=search, tag=tag)]
+    cameras = [service.output(camera) for camera in service.list(search=search, tag=tag)]
+    if not auth.user.is_admin:
+        for camera in cameras:
+            camera.username = camera.host = None
+            for profile in camera.stream_profiles:
+                profile.url = ""
+    return cameras
 
 
 @router.post("", response_model=CameraOut, status_code=201)
@@ -63,7 +69,7 @@ async def create_camera(payload: CameraCreate, request: Request, db: DB, _: CSRF
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     result = service.output(camera)
     db.commit()
-    await request.app.state.events.publish("camera.changed", result.model_dump(mode="json"))
+    await request.app.state.events.publish("camera.changed", {"id": result.id})
     return result
 
 
@@ -92,7 +98,7 @@ async def update_camera(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     result = service.output(camera)
     db.commit()
-    await request.app.state.events.publish("camera.changed", result.model_dump(mode="json"))
+    await request.app.state.events.publish("camera.changed", {"id": result.id})
     return result
 
 
@@ -118,7 +124,7 @@ async def duplicate_camera(camera_id: str, request: Request, db: DB, _: CSRF) ->
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     result = service.output(camera)
     db.commit()
-    await request.app.state.events.publish("camera.changed", result.model_dump(mode="json"))
+    await request.app.state.events.publish("camera.changed", {"id": result.id})
     return result
 
 
@@ -136,7 +142,15 @@ async def test_camera(
         pool = request.app.state.stream_work
         key = _work_key(pool, camera, profile, url, "probe")
         result = await pool.run(key, partial(probe_stream, url, transport=profile.transport))
-        return {**result, "profile_id": profile.id}
+        hints = []
+        codec = str(result.get("codec") or "").lower()
+        if "h264" not in codec and "h.264" not in codec:
+            hints.append("Select an H.264 profile for browser video and legacy Pi walls.")
+        if (result.get("width") or 0) * (result.get("height") or 0) > 1280 * 720:
+            hints.append("Use a lower resolution substream for grid tiles and keep the main profile for focus.")
+        if (result.get("framerate") or 0) > 20:
+            hints.append("Try a 10–15 fps substream to reduce decoder load on smaller devices.")
+        return {**result, "profile_id": profile.id, "recommendations": hints}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except StreamProbeUnavailable as exc:

@@ -46,7 +46,7 @@ def copy_source(destination: Path) -> int:
             part in {".pi", ".env", "rollout", ".dev", ".venv", "node_modules"}
             or part.startswith(".env.") for part in relative.parts
         )
-        if path.is_symlink() or path.suffix in {".key", ".pem", ".cwbackup", ".db", ".sqlite", ".sqlite3"} or forbidden_part:
+        if path.is_symlink() or path.suffix in {".key", ".pem", ".cwbackup", ".mvappliance", ".db", ".sqlite", ".sqlite3"} or forbidden_part:
             raise ValueError(f"Private or linked runtime artifact in release tree: {relative}")
     destination.mkdir(parents=True, exist_ok=True)
     for path in files:

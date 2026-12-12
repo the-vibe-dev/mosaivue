@@ -158,7 +158,7 @@ def test_backend_feature_support_is_separate_from_hardware_availability(monkeypa
     monkeypatch.setattr("mosaivue.renderer.omxplayer.shutil.which", lambda _: None)
     for renderer, supported in [
         (GStreamerRenderer, {"labels", "manual_crop", "opacity", "z_order"}),
-        (OmxPlayerRenderer, {"opacity", "z_order"}),
+        (OmxPlayerRenderer, {"manual_crop", "opacity", "z_order"}),
     ]:
         capabilities = renderer.detect().to_dict()
         assert capabilities["available"] is False

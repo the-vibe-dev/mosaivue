@@ -1,4 +1,4 @@
-import { api, layoutRevisionConflict, type LayoutRevisionConflict } from './api.js';
+import { api, ApiError, login, layoutRevisionConflict, type LayoutRevisionConflict } from './api.js';
 import { featureSupport, layoutDisplayState } from './display-state.js';
 import { newId } from './ids.js';
 import { setGeometry } from './forms.js';
@@ -165,7 +165,7 @@ export class LayoutEditor {
             <div class="pane-section">
               <div class="pane-heading compact"><div><h2>Templates</h2><p>Featured camera</p></div></div>
               <div class="template-grid">
-                ${Array.from({ length: 9 }, (_, index) => {
+                ${Array.from({ length: 15 }, (_, index) => {
                   const count = index + 2;
                   const tiles = templateGeometry(count).map(([x, y, width, height]) => `<i style="left:${x * 100}%;top:${y * 100}%;width:${width * 100}%;height:${height * 100}%"></i>`).join('');
                   return `<button data-template="${count}" title="Featured layout for ${count} cameras"><span class="template-preview template-featured">${tiles}</span><small>${count} cameras</small></button>`;
@@ -221,7 +221,7 @@ export class LayoutEditor {
     const title = slot.label || camera?.name || group?.name || slot.name;
     const sourceText = slot.type === 'rotation' ? `${group?.camera_entries.length ?? 0} camera rotation` : camera?.location ?? camera?.host ?? 'Camera slot';
     return `
-      <div class="canvas-slot slot-aspect-${slot.aspect_mode} ${selected ? 'is-selected' : ''} ${slot.locked ? 'is-locked' : ''}" data-slot-id="${slot.id}"
+      <div class="canvas-slot slot-aspect-${slot.aspect_mode} ${selected ? 'is-selected' : ''} ${slot.locked ? 'is-locked' : ''}" data-slot-id="${escapeHtml(slot.id)}" tabindex="0" role="button" aria-pressed="${selected}" aria-label="${escapeHtml(title)}. Enter selects, arrows move, Alt and arrows resize."
         style="left:${slot.x * 100}%;top:${slot.y * 100}%;width:${slot.width * 100}%;height:${slot.height * 100}%;z-index:${slot.z_index};opacity:${slot.opacity};border-width:${slot.border_width}px;border-color:${escapeHtml(slot.border)};background:${escapeHtml(slot.background)}">
         ${preview ? `<img src="${preview}" alt="" draggable="false" />` : '<div class="slot-texture"></div>'}
         <div class="slot-type">${slot.type === 'rotation' ? icon('rotate') : icon('camera')}</div>
@@ -268,6 +268,7 @@ export class LayoutEditor {
           ${[['cover','Cover — fill and crop'],['contain','Contain — fit entire image'],['stretch','Stretch — fill without preserving ratio'],['native',featureSupport(this.rendererStatus?.capabilities, 'native_size') === true ? 'Native — original size' : 'Native — unavailable on this renderer']].map(([mode,label]) => `<option value="${mode}" ${slot.aspect_mode === mode ? 'selected' : ''} ${mode === 'native' && featureSupport(this.rendererStatus?.capabilities, 'native_size') !== true ? 'disabled' : ''}>${label}</option>`).join('')}
         </select>
         ${slot.aspect_mode === 'native' && featureSupport(this.rendererStatus?.capabilities, 'native_size') !== true ? '<p class="form-help">This saved native setting is retained for compatibility. Choose a supported aspect mode for predictable playback.</p>' : ''}
+        ${featureSupport(this.rendererStatus?.capabilities, 'manual_crop') ? `<details><summary>Crop edges (%)</summary><p class="form-help">Requires source dimensions. Changes apply to HDMI playback.</p><div class="geometry-grid">${(['top','right','bottom','left'] as const).map(side=>`<label>${side}<input class="input" type="number" min="0" max="99" step="0.1" data-crop="${side}" value="${Number((100*(slot.crop?.[side] || 0)).toFixed(1))}"></label>`).join('')}</div></details>` : ''}
         <label class="field-label">Label</label><input class="input" data-field="label" value="${escapeHtml(slot.label ?? '')}" ${featureSupport(this.rendererStatus?.capabilities, 'labels') === true ? '' : 'disabled'} />
         <label class="field-label">Title position</label>
         <select class="select" data-field="title_position" ${featureSupport(this.rendererStatus?.capabilities, 'labels') === true ? '' : 'disabled'}>
@@ -341,8 +342,21 @@ export class LayoutEditor {
     this.host.querySelectorAll<HTMLButtonElement>('[data-template]').forEach((button) => button.addEventListener('click', () => this.applyTemplate(button.dataset.template ?? '')));
     this.host.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-field]').forEach((input) => input.addEventListener('change', () => this.updateField(input)));
     this.host.querySelectorAll<HTMLInputElement>('[data-geometry]').forEach((input) => input.addEventListener('change', () => this.updateGeometry(input)));
+    this.host.querySelectorAll<HTMLInputElement>('[data-crop]').forEach(input => input.onchange = () => {
+      const slot = this.data.slots.find(item => this.selected.has(item.id));
+      if (!slot || slot.locked || this.busy) return;
+      const side = input.dataset.crop as keyof Slot['crop'];
+      const crop = {...slot.crop,[side]:input.valueAsNumber / 100};
+      if (!input.checkValidity() || !Number.isFinite(input.valueAsNumber) || crop.top+crop.bottom>=1 || crop.left+crop.right>=1) {
+        input.value = String(slot.crop[side]*100);
+        toast('Crop must leave a visible area','warning');
+        return;
+      }
+      slot.crop = crop;
+      this.recordHistory();
+    });
     const locked = this.data.slots.find((slot) => this.selected.has(slot.id))?.locked;
-    if (this.selected.size === 1 && locked) this.host.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-field], [data-geometry]').forEach((input) => { input.disabled = true; });
+    if (this.selected.size === 1 && locked) this.host.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-field], [data-geometry], [data-crop]').forEach((input) => { input.disabled = true; });
   }
 
   private attachLibraryDragEvents(): void {
@@ -483,7 +497,7 @@ export class LayoutEditor {
     const grid = /^grid-([234])$/.exec(template);
     const size = Number(grid?.[1]);
     const count = grid ? size * size : Number(template);
-    if (!grid && (!Number.isInteger(count) || count < 2 || count > 10)) return;
+    if (!grid && (!Number.isInteger(count) || count < 2 || count > 16)) return;
     const existing = this.data.slots;
     if (existing.some((slot) => slot.locked)) { toast('Unlock tiles before applying a template', 'warning'); return; }
     if (existing.length > count && !confirm(`This template has ${count} tiles. Remove ${existing.length - count} extra tiles?`)) return;
@@ -611,6 +625,18 @@ export class LayoutEditor {
       this.onSaved?.(this.layout);
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'Request failed';
+      if (error instanceof ApiError && error.status === 401) {
+        openDialog({title:'Sign in to keep editing',submitLabel:'Sign in',
+          body:'<p>Your draft is still open. Sign in again, then retry the save.</p><label>Username<input class="input" name="username" required autocomplete="username"></label><label>Password<input class="input" name="password" type="password" required autocomplete="current-password"></label>',
+          onSubmit:async modal => {
+            const fields = new FormData(modal.querySelector('form')!);
+            const state = await login(String(fields.get('username')),String(fields.get('password')));
+            if (!state.user.is_admin) throw new Error('Sign in as an administrator to edit layouts');
+            this.saveError = '';
+            this.render();
+            window.dispatchEvent(new CustomEvent('mosaivue:reauth',{detail:state}));
+          }});
+      }
       this.conflict = layoutRevisionConflict(error);
       this.saveError = this.conflict
         ? `Layout conflict: ${detail} ${saved ? 'Your local version is still open here.' : 'Your unsaved edits are still open and have not been overwritten.'}${this.conflict.renderer_applied ? ' The renderer accepted the requested version before the configuration changed; check display status before applying again.' : ''} Save a separate copy to keep this version, or load the latest saved version.`
@@ -781,6 +807,15 @@ export class LayoutEditor {
     if (this.busy || document.querySelector('dialog[open]')) return;
     const target = event.target as HTMLElement;
     if (['INPUT','SELECT','TEXTAREA'].includes(target.tagName)) return;
+    const tile = target.closest<HTMLElement>('[data-slot-id]');
+    if (tile && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      const id = tile.dataset.slotId!;
+      this.selected = new Set([id]);
+      this.render();
+      this.host.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(id)}"]`)?.focus();
+      return;
+    }
     const meta = event.ctrlKey || event.metaKey;
     if (meta && event.key.toLowerCase() === 'z') { event.preventDefault(); event.shiftKey ? this.redo() : this.undo(); return; }
     if (meta && event.key.toLowerCase() === 'y') { event.preventDefault(); this.redo(); return; }
@@ -794,6 +829,13 @@ export class LayoutEditor {
       event.preventDefault();
       const step = event.shiftKey ? .01 : .001;
       for (const slot of this.data.slots.filter((item) => this.selected.has(item.id) && !item.locked)) {
+        if (event.altKey) {
+          if (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+            slot.width = clamp(slot.width + (event.key === 'ArrowLeft' ? -step : step), .01, 1-slot.x);
+          else slot.height = clamp(slot.height + (event.key === 'ArrowUp' ? -step : step), .01, 1-slot.y);
+          slot.pixel_override = null;
+          continue;
+        }
         if (event.key === 'ArrowLeft') slot.x = clamp(slot.x - step, 0, 1 - slot.width);
         if (event.key === 'ArrowRight') slot.x = clamp(slot.x + step, 0, 1 - slot.width);
         if (event.key === 'ArrowUp') slot.y = clamp(slot.y - step, 0, 1 - slot.height);
@@ -801,6 +843,7 @@ export class LayoutEditor {
         slot.pixel_override = null;
       }
       this.recordHistory(); this.render();
+      if (tile) this.host.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(tile.dataset.slotId!)}"]`)?.focus();
     }
   }
 
@@ -809,19 +852,22 @@ export class LayoutEditor {
     if (!slot) return;
     const cameraId = slot.selected_camera_id ?? slot.camera_id;
     if (!cameraId) return;
-    await this.loadPreview(slot.id, cameraId);
+    await this.loadPreview(slot.id, cameraId, slot.stream_profile_id);
   }
 
   private async refreshAllPreviews(): Promise<void> {
-    await Promise.allSettled(this.data.slots.map(async (slot) => {
+    for (const slot of this.data.slots) {
+      if (this.destroyed || !this.showPreviews) return;
       const cameraId = slot.selected_camera_id ?? slot.camera_id;
-      if (cameraId) await this.loadPreview(slot.id, cameraId);
-    }));
+      if (cameraId) await this.loadPreview(slot.id, cameraId, slot.stream_profile_id);
+    }
   }
 
-  private async loadPreview(slotId: string, cameraId: string): Promise<void> {
+  private async loadPreview(slotId: string, cameraId: string, profileId?: string | null): Promise<void> {
     try {
-      const blob = await api<Blob>(`/cameras/${cameraId}/preview?width=640`);
+      const params = new URLSearchParams({width: '640'});
+      if (profileId) params.set('stream_profile_id', profileId);
+      const blob = await api<Blob>(`/cameras/${cameraId}/preview?${params}`);
       if (this.destroyed || !this.data.slots.some((slot) => slot.id === slotId && (slot.selected_camera_id ?? slot.camera_id) === cameraId)) return;
       const old = this.previewUrls.get(slotId);
       if (old) URL.revokeObjectURL(old);

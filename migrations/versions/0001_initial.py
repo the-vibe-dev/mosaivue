@@ -6,8 +6,9 @@ Revises: None
 from __future__ import annotations
 
 from alembic import op
-from mosaivue.db import Base
+
 from mosaivue import models  # noqa: F401
+from mosaivue.db import Base
 
 revision = "0001"
 down_revision = None
