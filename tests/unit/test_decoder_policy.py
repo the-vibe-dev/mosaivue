@@ -83,3 +83,10 @@ def test_only_probed_software_can_be_persisted(tmp_path) -> None:
     }}}
     retain_verified_fallbacks(failed, updated)
     assert failed["codecs"]["h264"]["fixed"] == "nvh264dec"
+
+
+def test_v4l2_probe_encodes_at_a_level_that_fits_the_test_video():
+    command = decoder_policy._probe_command("h264", "v4l2h264dec")
+    level = "video/x-h264,level=(string)3.1"
+    assert command.index("x264enc") < command.index(level) < command.index("h264parse")
+    assert level not in decoder_policy._probe_command("h264", "avdec_h264")

@@ -75,3 +75,22 @@ A 24-hour initial run followed by a longer 72-hour candidate soak is a proposed 
 Earlier site results for Pi 3B+/OMXPlayer, ROCK Pi 4B+/GStreamer and Ubuntu are described in the [beta notes](beta-release.md). They remain evidence for those earlier builds and source mixes. This review did not run the new candidate on a physical Pi, ROCK Pi, GPU display or live private camera; Pi 4/5 output and broader stream mixes remain unqualified.
 
 [Build verification](../BUILD-VERIFICATION.md) separates software checks from browser, installer and hardware acceptance. Detailed review history, including earlier Pi observations, is retained locally under the Git-ignored `.private-reviews/` directory.
+
+## Optional 720p GStreamer wall for Pi 4
+
+On a Pi 4 with a 16×9 display and a KMS plane that supports scaling, the renderer can build a 1280×720 wall and let the display hardware scale it to the HDMI mode. The layout keeps its saved coordinates. This reduces detail in exchange for smoother movement. It also applies to fullscreen focus. Keep this option off for portrait displays and other aspect ratios.
+
+Select GStreamer, software decoding and 15 output fps in the renderer settings. Use the kmssink output. Run `sudo systemctl edit mosaivue-renderer` and add the following lines.
+
+```ini
+[Service]
+Environment=MOSAIVUE_KMS_720P=1
+```
+
+Restart the renderer with `sudo systemctl restart mosaivue-renderer`. The option selects I420 or NV12 if supported, then falls back to RGB. On TCP feeds using the low latency profile it raises the jitter buffer from 120 to 500 ms and disables dropping packets on buffer overflow. This can add delay. Use the original configuration if latency, colors or scaling get worse. Remove just the environment setting, reload systemd and restart the renderer to undo the mode.
+
+Check `renderer.output.sink_fps_5s` in `mosaivue status --json` after startup settles. It counts buffers reaching the display sink per second over five seconds. Verify the physical picture separately. Decode rates are per camera and can exceed or fall below the wall rate.
+
+A Bullseye Pi 4B with seven H.264 streams sustained about 15 fps in a short trial using this mode. The same device had only 8 MiB of contiguous video buffer memory before tuning. Check `grep Cma /proc/meminfo` and boot messages for failed reservations. On this specific 8 GB board using FKMS and a 512 MiB firmware allocation, changing the existing overlay to `dtoverlay=vc4-fkms-v3d,cma-256` restored 256 MiB of contiguous memory after reboot. Back up the boot configuration and check the installed overlay documentation before changing a different board. The renderer does not modify boot settings.
+
+A successful single-stream hardware probe does not establish multistream capacity. The tested GStreamer OpenMAX decoder stalled under load. The standalone OMXPlayer backend remains a separate option on supported legacy installations.

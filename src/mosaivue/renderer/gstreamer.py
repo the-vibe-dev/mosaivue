@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -348,6 +349,16 @@ class GStreamerRenderer(RendererBackend):
         self._pipeline = pipeline
         self._compositor = compositor
         self._sink = sink
+        # Only opt in on displays where the KMS plane can scale to fullscreen.
+        self._kms_720p = (
+            os.getenv("MOSAIVUE_KMS_720P") == "1" and sink.get_factory().get_name() == "kmssink"
+        )
+        if self._kms_720p:
+            self.fixed_output_size = (1280, 720)
+            self._output_width, self._output_height = self.fixed_output_size
+        self._sink_times: deque[float] = deque(maxlen=600)
+        if self._kms_720p:
+            sink.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self._count_output)
         self._output_scale = output_scale
         self._output_caps = output_caps
         self._started_at = time.monotonic()
@@ -355,6 +366,14 @@ class GStreamerRenderer(RendererBackend):
         # Link the initial layout before KMS enters PLAYING. On some DRM
         # drivers, adding the first compositor pad to an already-playing empty
         # pipeline leaves the sink showing one frame and blocks upstream.
+
+    def _count_output(self, pad: Any, info: Any) -> Any:
+        self._sink_times.append(time.monotonic())
+        return self.Gst.PadProbeReturn.OK
+
+    def _sink_fps(self) -> float:
+        cutoff = time.monotonic() - 5
+        return sum(t > cutoff for t in list(self._sink_times)) / 5
 
     def start_playback(self) -> None:
         self._call(self._start_playback)
@@ -427,7 +446,8 @@ class GStreamerRenderer(RendererBackend):
         caps = self._wall_output_caps()
         selected = "auto"
         if supported is not None and not supported.is_any():
-            for pixel_format in DISPLAY_RGB_FORMATS:
+            formats = ("I420", "NV12", *DISPLAY_RGB_FORMATS) if getattr(self, "_kms_720p", False) else DISPLAY_RGB_FORMATS
+            for pixel_format in formats:
                 candidate = self._wall_output_caps(pixel_format)
                 if supported.can_intersect(candidate):
                     caps, selected = candidate, pixel_format
@@ -719,10 +739,13 @@ class GStreamerRenderer(RendererBackend):
 
                 self._tls_database = Gio.TlsFileDatabase.new(self._tls_ca_file)
             source.set_property("tls-database", self._tls_database)
+        buffered = getattr(self, "_kms_720p", False) and spec.latency_profile == "low" and spec.transport == "tcp"
+        if buffered:
+            latency_map["low"] = 500
         if source.find_property("latency"):
             source.set_property("latency", latency_map.get(spec.latency_profile, 120))
         if source.find_property("drop-on-latency"):
-            source.set_property("drop-on-latency", spec.latency_profile in {"ultra-low", "low"})
+            source.set_property("drop-on-latency", not buffered and spec.latency_profile in {"ultra-low", "low"})
         if source.find_property("protocols"):
             # GstRtsp.RTSPLowerTrans enum values: UDP=1, UDP_MCAST=2, TCP=4.
             if scheme == "rtsps" or spec.transport == "tcp":
@@ -1272,7 +1295,10 @@ class GStreamerRenderer(RendererBackend):
             "state": "RUNNING" if self._playing else "READY" if self._pipeline is not None else "STOPPED",
             "sink": self._sink.get_factory().get_name() if self._sink else None,
             "output_caps": self._current_pad_caps(self._output_caps),
-            "output": {"width": self._output_width, "height": self._output_height, "fps": self._output_fps},
+            "output": {
+                "width": self._output_width, "height": self._output_height, "fps": self._output_fps,
+                **({"sink_fps_5s": self._sink_fps()} if getattr(self, "_kms_720p", False) else {}),
+            },
             "uptime_seconds": time.monotonic() - self._started_at if self._started_at else 0,
             "streams": {key: value.to_dict() for key, value in self._health.items()},
         }

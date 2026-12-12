@@ -64,6 +64,10 @@ def _probe_command(codec: str, decoder: str) -> list[str]:
         "h265": ["x265enc", "speed-preset=ultrafast", "!", "h265parse"],
         "jpeg": ["jpegenc"],
     }[codec]
+    if codec == "h264" and decoder.startswith("v4l2"):
+        # Older V4L2 factories advertise level 1 first. Without a cap x264
+        # rejects the 640x360 probe before the decoder receives any video.
+        encoder[-1:] = ["video/x-h264,level=(string)3.1", "!", "h264parse"]
     return [
         "gst-launch-1.0", "-q", "videotestsrc", "num-buffers=16", "!",
         "video/x-raw,format=I420,width=640,height=360,framerate=15/1", "!",

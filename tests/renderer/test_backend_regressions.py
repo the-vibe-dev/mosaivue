@@ -59,11 +59,17 @@ def test_output_fps_rejects_invalid_overrides(value):
 
 
 @pytest.mark.parametrize(
-    "formats,selected",
-    [({"BGRx", "RGBx"}, "BGRx"), ({"RGBx", "NV12"}, "RGBx"), ({"NV12"}, None), (None, None)],
+    "formats,selected,kms",
+    [
+        ({"BGRx", "RGBx"}, "BGRx", False), ({"RGBx", "NV12"}, "RGBx", False),
+        ({"NV12"}, None, False), (None, None, False),
+        ({"I420", "BGRx"}, "I420", True), ({"NV12", "RGBx"}, "NV12", True),
+        ({"BGRx"}, "BGRx", True),
+    ],
 )
-def test_wall_format_uses_the_display_caps_when_resizing(formats, selected):
+def test_wall_format_uses_the_display_caps_when_resizing(formats, selected, kms):
     renderer = object.__new__(GStreamerRenderer)
+    renderer._kms_720p = kms
     renderer._output_fps = 30
     renderer._playing = True
     caps = {}

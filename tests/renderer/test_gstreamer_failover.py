@@ -976,3 +976,14 @@ def test_live_branch_avoids_inheriting_temporary_parent_pause(playing: bool) -> 
     renderer._start_live_branch(element("queue"), element("source"))
     expected = "playing" if playing else "paused"
     assert states == [("queue", expected), ("source", expected)]
+
+
+@pytest.mark.parametrize("enabled,latency,drop", [(True, 500, False), (False, 120, True)])
+def test_kms_profile_tcp_buffering(enabled, latency, drop):
+    renderer = object.__new__(GStreamerRenderer)
+    renderer._kms_720p = enabled
+    props = {}
+    source = SimpleNamespace(find_property=lambda _: True, set_property=props.__setitem__)
+    spec = SimpleNamespace(url="rtsp://camera.example/live", latency_profile="low", transport="tcp")
+    renderer._configure_rtsp_source(source, spec)
+    assert props == {"latency": latency, "drop-on-latency": drop, "protocols": 4}
