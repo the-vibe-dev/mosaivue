@@ -771,7 +771,8 @@ class GStreamerRenderer(RendererBackend):
         # audio tracks cannot stall the RTSP session during cold start.
         rtsp.connect("select-stream", self._select_video_rtsp_stream)
         source.add(rtsp)
-        source.add(decoder)
+        # An idle decodebin waits for preroll and can hold the entire wall
+        # in PAUSED. Attach it only when this camera delivers a video pad.
         rtsp.connect("pad-added", self._on_rtp_pad_added, spec.slot_id, source, decoder)
         if spec.is_rotation and self._rotation_normalize_size:
             width, height = self._rotation_normalize_size
@@ -911,12 +912,21 @@ class GStreamerRenderer(RendererBackend):
         if depay is None or not source.add(depay):
             LOGGER.warning("Could not create RTSP depayloader for slot %s", slot_id)
             return
-        if not depay.link(decoder) or pad.link(depay.get_static_pad("sink")) != self.Gst.PadLinkReturn.OK:
-            LOGGER.warning("Could not link RTSP video for slot %s", slot_id)
-            depay.set_state(self.Gst.State.NULL)
+        if decoder.get_parent() is None and not source.add(decoder):
             source.remove(depay)
+            LOGGER.warning("Could not attach decoder for slot %s", slot_id)
             return
-        depay.sync_state_with_parent()
+        if (
+            not depay.link(decoder)
+            or pad.link(depay.get_static_pad("sink")) != self.Gst.PadLinkReturn.OK
+            or not decoder.sync_state_with_parent()
+            or not depay.sync_state_with_parent()
+        ):
+            LOGGER.warning("Could not start RTSP video for slot %s", slot_id)
+            depay.set_state(self.Gst.State.NULL)
+            decoder.set_state(self.Gst.State.NULL)
+            source.remove(depay)
+            source.remove(decoder)
 
     def _on_source_pad_added(self, _: Any, pad: Any, slot_id: str, branch_queue: Any | None = None) -> None:
         runtime = self._slots.get(slot_id)
@@ -1306,6 +1316,19 @@ class GStreamerRenderer(RendererBackend):
     def restart_stream(self, slot_id: str) -> None:
         self._call(self._restart_stream, slot_id)
 
+    def _reset_camera_source(self, source: Any) -> None:
+        # The RTSP signal retains the configured decoder between attempts.
+        # Detach it while stopped so an offline retry cannot block preroll.
+        if source.set_state(self.Gst.State.NULL) == self.Gst.StateChangeReturn.FAILURE:
+            raise RuntimeError("Could not stop RTSP source")
+        name = source.get_name().removesuffix("-source")
+        decoder = source.get_by_name(f"{name}-decode")
+        if decoder is not None:
+            peer = decoder.get_static_pad("sink").get_peer()
+            if peer is not None:
+                source.remove(peer.get_parent_element())
+            source.remove(decoder)
+
     def _restart_stream(self, slot_id: str) -> None:
         runtime = self._require_slot(slot_id)
         if runtime.restarting:
@@ -1326,7 +1349,7 @@ class GStreamerRenderer(RendererBackend):
         def stop_source(element: Any, _: Any) -> None:
             try:
                 queue.set_state(self.Gst.State.NULL)
-                element.set_state(self.Gst.State.NULL)
+                self._reset_camera_source(element)
             except Exception:
                 LOGGER.exception("Could not stop failed stream", extra={"slot_id": slot_id})
 
@@ -1899,7 +1922,7 @@ class GStreamerRenderer(RendererBackend):
         def stop_source(source: Any, _: Any) -> None:
             try:
                 prepared.queue.set_state(self.Gst.State.NULL)
-                source.set_state(self.Gst.State.NULL)
+                self._reset_camera_source(source)
             except Exception:
                 LOGGER.exception("Could not stop failed prepared stream", extra={"slot_id": slot_id})
 

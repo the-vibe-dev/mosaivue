@@ -508,6 +508,13 @@ def test_failed_prepared_source_resets_on_gstreamer_worker() -> None:
     calls: list[str] = []
 
     class Source:
+        def get_name(self):
+            return "test-source"
+
+        def get_by_name(self, name):
+            assert name == "test-decode"
+            return None
+
         def call_async(self, callback, user_data) -> None:
             calls.append("async")
             callback(self, user_data)
@@ -842,6 +849,13 @@ def test_fixed_camera_restarts_source_without_blocking_video_loop() -> None:
     calls: list[str] = []
 
     class Source:
+        def get_name(self):
+            return "test-source"
+
+        def get_by_name(self, name):
+            assert name == "test-decode"
+            return None
+
         def call_async(self, callback, user_data) -> None:
             calls.append("async")
             callback(self, user_data)
@@ -987,3 +1001,40 @@ def test_kms_profile_tcp_buffering(enabled, latency, drop):
     spec = SimpleNamespace(url="rtsp://camera.example/live", latency_profile="low", transport="tcp")
     renderer._configure_rtsp_source(source, spec)
     assert props == {"latency": latency, "drop-on-latency": drop, "protocols": 4}
+
+
+def test_silent_rotation_source_never_adds_a_waiting_decoder():
+    renderer = object.__new__(GStreamerRenderer)
+    renderer._rotation_normalize_size = None
+    renderer._configure_rtsp_source = lambda *args: None
+    children = []
+    callbacks = {}
+    source = SimpleNamespace(add=lambda obj: children.append(obj) or True)
+    rtsp = SimpleNamespace(
+        set_property=lambda *args: None,
+        connect=lambda signal, *args: callbacks.update({signal: args}),
+    )
+    decoder = SimpleNamespace(connect=lambda *args: None)
+    renderer.Gst = SimpleNamespace(
+        Bin=SimpleNamespace(new=lambda name: source),
+        ElementFactory=SimpleNamespace(make=lambda kind, name: {"rtspsrc": rtsp, "decodebin": decoder}[kind]),
+    )
+    spec = SimpleNamespace(url="rtsp://camera.example/video", slot_id="slot", is_rotation=True)
+    renderer._new_video_source(spec, "test", object())
+    assert children == [rtsp]
+    assert callbacks["pad-added"][-1] is decoder
+
+
+def test_reconnecting_camera_releases_decoder_before_next_rtsp_attempt():
+    renderer = object.__new__(GStreamerRenderer)
+    renderer.Gst = SimpleNamespace(State=SimpleNamespace(NULL="null"), StateChangeReturn=SimpleNamespace(FAILURE=-1))
+    events = []
+    peer = SimpleNamespace(get_parent_element=lambda: "depay")
+    decoder = SimpleNamespace(get_static_pad=lambda _: SimpleNamespace(get_peer=lambda: peer))
+    source = SimpleNamespace(
+        set_state=events.append, get_name=lambda: "test-source",
+        get_by_name=lambda name: decoder if name == "test-decode" else None,
+        remove=events.append,
+    )
+    renderer._reset_camera_source(source)
+    assert events == ["null", "depay", decoder]
