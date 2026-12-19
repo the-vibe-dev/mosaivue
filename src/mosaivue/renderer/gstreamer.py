@@ -391,6 +391,7 @@ class GStreamerRenderer(RendererBackend):
         if result == self.Gst.StateChangeReturn.FAILURE:
             raise RuntimeError("GStreamer output pipeline refused PLAYING state")
         self._playing = True
+        self._pending_play_since: float | None = None
         # The slot placeholders are already linked to the compositor. Starting
         # every RTSP session and hardware decoder in the same state transition
         # can leave several sources stuck after their first frame on Rockchip.
@@ -1408,8 +1409,30 @@ class GStreamerRenderer(RendererBackend):
             raise KeyError(f"Renderer slot {slot_id} not found")
         return runtime
 
+    def _check_pending_play(self, now: float) -> None:
+        # After an NVR outage each retry can decode a single frame without
+        # the shared pipeline ever leaving PAUSED. Track the wall transition
+        # independently of the per-camera frame timestamps.
+        pipeline = self._pipeline
+        if (
+            pipeline is None or not self._health
+            or pipeline.current_state != self.Gst.State.PAUSED
+            or pipeline.pending_state != self.Gst.State.PLAYING
+        ):
+            self._pending_play_since = None
+        elif self._pending_play_since is None:
+            self._pending_play_since = now
+        elif now - self._pending_play_since >= 60:
+            self._pending_play_since = now
+            self._restart_renderer_with_cooldown(
+                next(iter(self._health)), "wall stuck in PAUSED waiting for PLAYING for 60s",
+                allow_healthy_others=True, cooldown_seconds=300,
+            )
+
     def _watchdog_tick(self) -> bool:
         now = time.monotonic()
+        if getattr(self, "_playing", False):
+            self._check_pending_play(now)
         for slot_id, health in list(self._health.items()):
             runtime = self._slots.get(slot_id)
             if (

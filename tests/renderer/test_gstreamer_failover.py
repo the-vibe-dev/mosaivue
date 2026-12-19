@@ -1038,3 +1038,24 @@ def test_reconnecting_camera_releases_decoder_before_next_rtsp_attempt():
     )
     renderer._reset_camera_source(source)
     assert events == ["null", "depay", decoder]
+
+
+def test_wall_watchdog_only_recycles_after_continuous_pending_play():
+    renderer = object.__new__(GStreamerRenderer)
+    renderer.Gst = SimpleNamespace(State=SimpleNamespace(PAUSED=1, PLAYING=2))
+    renderer._pipeline = SimpleNamespace(current_state=1, pending_state=2)
+    renderer._health = {"tile": StreamHealth(slot_id="tile", camera_id="camera")}
+    renderer._pending_play_since = None
+    calls = []
+    renderer._restart_renderer_with_cooldown = lambda *args, **kwargs: calls.append(kwargs)
+    renderer._check_pending_play(0)
+    renderer._check_pending_play(59)
+    renderer._pipeline.current_state = 2
+    renderer._check_pending_play(60)
+    renderer._pipeline.current_state = 1
+    renderer._check_pending_play(80)
+    renderer._check_pending_play(139)
+    assert not calls
+    renderer._check_pending_play(140)
+    renderer._check_pending_play(142)
+    assert calls == [{"allow_healthy_others": True, "cooldown_seconds": 300}]
